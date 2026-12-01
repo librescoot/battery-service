@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"battery-service/battery/fsm"
@@ -96,49 +97,51 @@ func TestAdmissionFSMWakesUnconfirmedTagBeforeOn(t *testing.T) {
 	for _, slot := range []int{0, 1} {
 		for _, state := range []BMSState{BMSStateIdle, BMSStateAsleep} {
 			t.Run(fmt.Sprintf("slot%d/%s", slot, state), func(t *testing.T) {
-				r, base := newDriveLatchReader(slot)
-				a := newAdmissionTestPolicy()
-				r.service.admission = a
-				r.service.logger = r.logger
-				r.service.config.MaxVoltageDelta.Store(DefaultMaxVoltageDeltaMV)
-				r.data = admissionFrame(53000, state)
-				r.publishData()
-				a.observe(slot, r.data, time.Now())
-				a.observeAbsent(1-slot, time.Now())
-				actions := &admissionWakeActions{driveLatchActions: base}
-				r.fsm = fsm.New(actions, r.logger)
-				ctx, cancel := context.WithCancel(context.Background())
-				t.Cleanup(cancel)
-				if err := r.fsm.Start(ctx); err != nil {
-					t.Fatal(err)
-				}
-				r.fsm.SendEvent(fsm.EvInitComplete)
-				waitDriveLatchState(t, r, fsm.StateWaitArrival)
-				r.fsm.SendEvent(fsm.EvTagArrived)
-				waitDriveLatchState(t, r, fsm.StateWaitUpdate)
-				commands := actions.snapshot()
-				inserted := 0
-				for _, cmd := range commands {
-					if cmd == fsm.BMSCmdOn || cmd == fsm.BMSCmdOff {
-						t.Fatalf("power command before refreshed tag: %v", commands)
+				synctest.Test(t, func(t *testing.T) {
+					r, base := newDriveLatchReader(slot)
+					a := newAdmissionTestPolicy()
+					r.service.admission = a
+					r.service.logger = r.logger
+					r.service.config.MaxVoltageDelta.Store(DefaultMaxVoltageDeltaMV)
+					r.data = admissionFrame(53000, state)
+					r.publishData()
+					a.observe(slot, r.data, time.Now())
+					a.observeAbsent(1-slot, time.Now())
+					actions := &admissionWakeActions{driveLatchActions: base}
+					r.fsm = fsm.New(actions, r.logger)
+					ctx, cancel := context.WithCancel(context.Background())
+					t.Cleanup(cancel)
+					if err := r.fsm.Start(ctx); err != nil {
+						t.Fatal(err)
 					}
-					if cmd == fsm.BMSCmdInsertedInScooter {
-						inserted++
+					r.fsm.SendEvent(fsm.EvInitComplete)
+					waitDriveLatchState(t, r, fsm.StateWaitArrival)
+					r.fsm.SendEvent(fsm.EvTagArrived)
+					waitDriveLatchState(t, r, fsm.StateWaitUpdate)
+					commands := actions.snapshot()
+					inserted := 0
+					for _, cmd := range commands {
+						if cmd == fsm.BMSCmdOn || cmd == fsm.BMSCmdOff {
+							t.Fatalf("power command before refreshed tag: %v", commands)
+						}
+						if cmd == fsm.BMSCmdInsertedInScooter {
+							inserted++
+						}
 					}
-				}
-				if inserted != 1 || actions.blockedOn == 0 {
-					t.Fatalf("wake-ups=%d blocked ONs=%d, commands=%v", inserted, actions.blockedOn, commands)
-				}
-				if !a.slots[slot].valid || a.slots[slot].held {
-					t.Fatal("wake-up must refresh the tag without reserving power")
-				}
-				r.fsm.SendEvent(fsm.EvAdmissionPoll)
-				waitDriveLatchState(t, r, fsm.StateSendClosed)
-				waitDriveLatchState(t, r, fsm.StateWaitUpdate)
-				commands = actions.snapshot()
-				if commands[len(commands)-1] != fsm.BMSCmdOn || r.data.State != BMSStateActive {
-					t.Fatalf("refreshed tag did not activate: %v", commands)
-				}
+					if inserted != 1 || actions.blockedOn == 0 {
+						t.Fatalf("wake-ups=%d blocked ONs=%d, commands=%v", inserted, actions.blockedOn, commands)
+					}
+					if !a.slots[slot].valid || a.slots[slot].held {
+						t.Fatal("wake-up must refresh the tag without reserving power")
+					}
+					r.fsm.SendEvent(fsm.EvAdmissionPoll)
+					waitDriveLatchState(t, r, fsm.StateSendClosed)
+					waitDriveLatchState(t, r, fsm.StateWaitUpdate)
+					commands = actions.snapshot()
+					if commands[len(commands)-1] != fsm.BMSCmdOn || r.data.State != BMSStateActive {
+						t.Fatalf("refreshed tag did not activate: %v", commands)
+					}
+				})
 			})
 		}
 	}
