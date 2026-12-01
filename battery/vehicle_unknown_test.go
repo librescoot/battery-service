@@ -41,7 +41,7 @@ func TestUnknownVehicleBlocksOnlySecondPack(t *testing.T) {
 
 func newInitTestReader(s *Service, index int) *BatteryReader {
 	r := &BatteryReader{
-		index: index, role: BatteryRoleActive, enabled: true,
+		index:   index,
 		service: s, ctx: s.ctx, logger: s.logger,
 		stopChan:         make(chan struct{}),
 		restartChan:      make(chan struct{}, 1),
@@ -50,7 +50,10 @@ func newInitTestReader(s *Service, index int) *BatteryReader {
 		enabledChan:      make(chan bool, 1),
 		keepActiveChan:   make(chan struct{}, 1),
 		faultStates:      make(map[BMSFault]*FaultState),
+		roleChan:         make(chan roleUpdate, 1),
 	}
+	r.role.Store(BatteryRoleActive)
+	r.enabled.Store(true)
 	// Never started: init events queue without driving NFC actions.
 	r.fsm = fsm.New(nil, s.logger)
 	return r
@@ -71,8 +74,8 @@ func TestMissingVehicleStateDelaysSecondPackUntilStill(t *testing.T) {
 
 		time.Sleep(initCompleteTimeout)
 		synctest.Wait()
-		if !r.initCompleteSent || r.vehicleState != VehicleStateUnknown {
-			t.Fatalf("after init timeout: sent=%t vehicle=%q", r.initCompleteSent, r.vehicleState)
+		if !r.initCompleteSent || r.vehicleState.Load() != VehicleStateUnknown {
+			t.Fatalf("after init timeout: sent=%t vehicle=%q", r.initCompleteSent, r.vehicleState.Load())
 		}
 		observe := func() {
 			now := time.Now()
@@ -97,8 +100,8 @@ func TestMissingVehicleStateDelaysSecondPackUntilStill(t *testing.T) {
 			t.Fatalf("second pack not admitted after still time: %s", reason)
 		}
 		synctest.Wait()
-		if r.vehicleState != VehicleStateStandby {
-			t.Fatalf("reader vehicle state = %q", r.vehicleState)
+		if r.vehicleState.Load() != VehicleStateStandby {
+			t.Fatalf("reader vehicle state = %q", r.vehicleState.Load())
 		}
 	})
 }

@@ -69,10 +69,24 @@ func admissionSettingService(t *testing.T, values map[string]string) (*Service, 
 	}
 	s.config.MaxVoltageDelta.Store(DefaultMaxVoltageDeltaMV)
 	s.readers = []*BatteryReader{
-		{index: 0, role: BatteryRoleActive, service: s, ctx: s.ctx, logger: s.logger},
-		{index: 1, role: BatteryRoleInactive, service: s, ctx: s.ctx, logger: s.logger},
+		{index: 0, service: s, ctx: s.ctx, logger: s.logger, roleChan: make(chan roleUpdate, 1)},
+		{index: 1, service: s, ctx: s.ctx, logger: s.logger, roleChan: make(chan roleUpdate, 1)},
 	}
+	s.readers[0].role.Store(BatteryRoleActive)
+	s.readers[1].role.Store(BatteryRoleInactive)
 	return s, hook
+}
+
+// queuedRole returns the role update waiting for the reader's run loop.
+func queuedRole(t *testing.T, r *BatteryReader) roleUpdate {
+	t.Helper()
+	select {
+	case u := <-r.roleChan:
+		return u
+	default:
+		t.Fatal("no role update queued")
+		return roleUpdate{}
+	}
 }
 
 func TestExperimentalAdmissionRequiresExplicitOptIn(t *testing.T) {
@@ -91,7 +105,7 @@ func TestExperimentalAdmissionRequiresExplicitOptIn(t *testing.T) {
 			if s.admission.conservative != (value == "true") {
 				t.Fatalf("conservative qualification enabled for value %q: %t", value, s.admission.conservative)
 			}
-			if s.readers[1].role != BatteryRoleActive {
+			if u := queuedRole(t, s.readers[1]); u.role != BatteryRoleActive {
 				t.Fatal("dual-battery role was not loaded")
 			}
 			if !s.admission.coordinated || s.readers[1].admitCommand(fsm.BMSCmdOn, time.Now()) {
@@ -121,13 +135,13 @@ func TestNonExperimentalStartupAndRoleChangeVoltageGate(t *testing.T) {
 			s.loadAdmissionSetting()
 			s.loadDualBatterySetting()
 			want := BatteryRoleActive
-			if s.readers[1].role != want {
-				t.Fatalf("startup role = %v, want %v", s.readers[1].role, want)
+			if u := queuedRole(t, s.readers[1]); u.role != want {
+				t.Fatalf("startup role = %v, want %v", u.role, want)
 			}
-			s.readers[1].role = BatteryRoleInactive
+			s.batteryConfig.Readers[1].Role = BatteryRoleInactive
 			s.handleDualBatterySettingChange()
-			if s.readers[1].role != want {
-				t.Fatalf("reloaded role = %v, want %v", s.readers[1].role, want)
+			if u := queuedRole(t, s.readers[1]); u.role != want {
+				t.Fatalf("reloaded role = %v, want %v", u.role, want)
 			}
 		})
 	}

@@ -343,6 +343,25 @@ type Service struct {
 	driveStartDeadline atomic.Pointer[time.Time]
 }
 
+// atomicValue holds a value for lock-free reads from other goroutines.
+type atomicValue[T any] struct{ p atomic.Pointer[T] }
+
+func (a *atomicValue[T]) Load() T {
+	if p := a.p.Load(); p != nil {
+		return *p
+	}
+	var zero T
+	return zero
+}
+
+func (a *atomicValue[T]) Store(v T) { a.p.Store(&v) }
+
+// roleUpdate carries a dual-battery role change to the reader's run loop.
+type roleUpdate struct {
+	role    BatteryRole
+	enabled bool
+}
+
 type nfcController interface {
 	hal.HAL
 	hal.DiscoveryPoller
@@ -352,7 +371,7 @@ type nfcController interface {
 type BatteryReader struct {
 	// Basic configuration
 	index      int
-	role       BatteryRole
+	role       atomicValue[BatteryRole] // written by the run loop
 	deviceName string
 	logLevel   int
 	logger     *slog.Logger
@@ -362,7 +381,8 @@ type BatteryReader struct {
 	// NFC HAL - owned exclusively by this reader's goroutine
 	hal nfcController
 
-	// Serializes NFC operations to prevent concurrent access
+	// Serializes NFC operations and owns the pack data below, fresh and the
+	// fault states' mutations. Lock order: nfcMu, then faultMu.
 	nfcMu sync.Mutex
 
 	// State machine (FSM-based)
@@ -373,6 +393,11 @@ type BatteryReader struct {
 	previousData   BMSData
 	previousFields map[string]any
 	powerSample    BMSData // last valid acquisition since tag change or successful OFF
+	// snapshot is r.data as last published under nfcMu, for FSM-loop decisions
+	// that must not wait for NFC I/O.
+	snapshot atomic.Pointer[BMSData]
+	// zeroRetryReset asks the next status read to clear EmptyOr0Data.
+	zeroRetryReset atomic.Bool
 
 	// Event loop control
 	stopChan    chan struct{}
@@ -388,13 +413,14 @@ type BatteryReader struct {
 	seatboxLockChan  chan bool
 	enabledChan      chan bool
 	keepActiveChan   chan struct{}
+	roleChan         chan roleUpdate
 
-	// State tracking
-	enabled                  bool
+	// State tracking; the atomics are written by the run loop only.
+	enabled                  atomic.Bool
 	lastAdmissionReason      string // protected by nfcMu
-	vehicleState             VehicleState
-	seatboxLockClosed        bool
-	latchedSeatboxLockClosed bool
+	vehicleState             atomicValue[VehicleState]
+	seatboxLockClosed        atomic.Bool
+	latchedSeatboxLockClosed atomic.Bool
 	lastCmdTime              time.Time
 	initComplete             InitComplete
 	initCompleteSent         bool // EvInitComplete already dispatched; suppresses duplicates

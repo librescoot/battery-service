@@ -18,7 +18,6 @@ const initCompleteTimeout = 5 * time.Second
 func NewBatteryReader(index int, role BatteryRole, deviceName string, logLevel int, service *Service) (*BatteryReader, error) {
 	reader := &BatteryReader{
 		index:      index,
-		role:       role,
 		deviceName: deviceName,
 		logLevel:   logLevel,
 		service:    service,
@@ -30,6 +29,7 @@ func NewBatteryReader(index int, role BatteryRole, deviceName string, logLevel i
 		seatboxLockChan:  make(chan bool, 1),
 		enabledChan:      make(chan bool, 1),
 		keepActiveChan:   make(chan struct{}, 1),
+		roleChan:         make(chan roleUpdate, 1),
 
 		data: BMSData{
 			Present: false,
@@ -38,9 +38,9 @@ func NewBatteryReader(index int, role BatteryRole, deviceName string, logLevel i
 		faultStates: make(map[BMSFault]*FaultState),
 
 		lastCmdTime: time.Now(),
-
-		enabled: (role == BatteryRoleActive),
 	}
+	reader.role.Store(role)
+	reader.enabled.Store(role == BatteryRoleActive)
 
 	reader.logger = slog.New(NewFSMHandler(service.stdLogger.Writer(), LogLevel(logLevel), index))
 
@@ -98,7 +98,16 @@ func (r *BatteryReader) Stop() {
 func (r *BatteryReader) run() {
 	r.logger.Debug(fmt.Sprintf("Battery reader %d event loop started", r.index))
 
+	// Apply a role loaded before Start, so the FSM never runs on the old one.
+	select {
+	case u := <-r.roleChan:
+		r.handleRoleChange(u)
+	default:
+	}
+
+	r.nfcMu.Lock()
 	r.sendStatusUpdate()
+	r.nfcMu.Unlock()
 
 	r.fetchInitialRedisState()
 
@@ -127,6 +136,9 @@ func (r *BatteryReader) run() {
 		case <-r.keepActiveChan:
 			r.handleKeepActiveChange()
 
+		case u := <-r.roleChan:
+			r.handleRoleChange(u)
+
 		case <-initTimeout:
 			r.handleInitTimeout()
 		}
@@ -146,7 +158,7 @@ func (r *BatteryReader) handleInitTimeout() {
 		r.logger.Warn("Initialization timeout, vehicle state unknown")
 	}
 	if !r.initComplete.SeatboxLock {
-		r.seatboxLockClosed = true
+		r.seatboxLockClosed.Store(true)
 		r.initComplete.SeatboxLock = true
 		r.logger.Warn("Initialization timeout, defaulting seatbox lock to closed")
 	}
@@ -167,21 +179,21 @@ func (r *BatteryReader) handleRestart() {
 
 func (r *BatteryReader) handleVehicleStateChange(newState VehicleState) {
 	r.initComplete.VehicleState = true
-	oldVehicleState := r.vehicleState
-	r.vehicleState = newState
+	oldVehicleState := r.vehicleState.Load()
+	r.vehicleState.Store(newState)
 
 	if oldVehicleState == VehicleStateReadyToDrive &&
-		r.vehicleState != VehicleStateReadyToDrive &&
-		!r.seatboxLockClosed &&
-		r.latchedSeatboxLockClosed {
-		r.latchedSeatboxLockClosed = false
+		newState != VehicleStateReadyToDrive &&
+		!r.seatboxLockClosed.Load() &&
+		r.latchedSeatboxLockClosed.Load() {
+		r.latchedSeatboxLockClosed.Store(false)
 		if r.fsm.IsInState(fsm.StateTagPresent) {
 			r.triggerRestart()
 		}
 	}
 
 	if oldVehicleState != VehicleStateReadyToDrive && newState != VehicleStateReadyToDrive {
-		r.data.EmptyOr0Data = 0
+		r.zeroRetryReset.Store(true)
 	}
 
 	r.checkInitComplete()
@@ -203,20 +215,22 @@ func nextLatchedSeatboxClosed(vehicleState VehicleState, currentLatch, rawClosed
 
 func (r *BatteryReader) handleSeatboxLockChange(closed bool) {
 	r.initComplete.SeatboxLock = true
-	r.seatboxLockClosed = closed
+	r.seatboxLockClosed.Store(closed)
 
-	oldLatch := r.latchedSeatboxLockClosed
-	r.latchedSeatboxLockClosed = nextLatchedSeatboxClosed(r.vehicleState, oldLatch, closed)
-	latchClosed := r.latchedSeatboxLockClosed
+	oldLatch := r.latchedSeatboxLockClosed.Load()
+	vehicleState := r.vehicleState.Load()
+	latchClosed := nextLatchedSeatboxClosed(vehicleState, oldLatch, closed)
+	r.latchedSeatboxLockClosed.Store(latchClosed)
 	// Seatbox changes have FSM edges of their own, so they carry themselves.
 	latchChanged := latchClosed != oldLatch
+	role := r.role.Load()
 
 	r.logger.Debug(fmt.Sprintf("Seatbox %s (latched %s) - role=%s, state=%s, enabled=%t",
 		map[bool]string{true: "closed", false: "opened"}[closed],
 		map[bool]string{true: "closed", false: "opened"}[latchClosed],
-		r.role, r.fsm.State(), r.enabled))
+		role, r.fsm.State(), r.enabled.Load()))
 
-	if r.role == BatteryRoleActive {
+	if role == BatteryRoleActive {
 		var newEnabled bool
 		switch {
 		case r.service.config.EffectiveKeepActiveOnSeatboxOpen():
@@ -227,9 +241,8 @@ func (r *BatteryReader) handleSeatboxLockChange(closed bool) {
 		default:
 			newEnabled = latchClosed
 		}
-		if r.enabled != newEnabled {
-			r.logger.Debug(fmt.Sprintf("Active battery enabled state changing from %t to %t", r.enabled, newEnabled))
-			r.enabled = newEnabled
+		if oldEnabled := r.enabled.Swap(newEnabled); oldEnabled != newEnabled {
+			r.logger.Debug(fmt.Sprintf("Active battery enabled state changing from %t to %t", oldEnabled, newEnabled))
 			// An enabled change with no seatbox event to carry it still needs one.
 			if !latchChanged && r.fsm.IsInState(fsm.StateTagPresent) {
 				r.logger.Debug("Triggering restart due to enabled state change")
@@ -238,8 +251,8 @@ func (r *BatteryReader) handleSeatboxLockChange(closed bool) {
 		}
 	}
 
-	if r.vehicleState != VehicleStateReadyToDrive || !latchClosed {
-		r.data.EmptyOr0Data = 0
+	if vehicleState != VehicleStateReadyToDrive || !latchClosed {
+		r.zeroRetryReset.Store(true)
 	}
 
 	if !latchClosed && oldLatch {
@@ -252,19 +265,25 @@ func (r *BatteryReader) handleSeatboxLockChange(closed bool) {
 }
 
 func (r *BatteryReader) handleKeepActiveChange() {
-	if r.role == BatteryRoleActive {
+	if r.role.Load() == BatteryRoleActive {
 		// Reapply policy on the reader loop before requesting any restart.
 		// An unchanged effective policy must not interrupt a command cycle.
-		r.handleSeatboxLockChange(r.seatboxLockClosed)
+		r.handleSeatboxLockChange(r.seatboxLockClosed.Load())
 	}
 }
 
 func (r *BatteryReader) handleEnabledChange(enabled bool) {
-	if r.enabled != enabled {
-		r.enabled = enabled
-		if r.fsm.IsInState(fsm.StateTagPresent) {
-			r.triggerRestart()
-		}
+	if r.enabled.Swap(enabled) != enabled && r.fsm.IsInState(fsm.StateTagPresent) {
+		r.triggerRestart()
+	}
+}
+
+func (r *BatteryReader) handleRoleChange(u roleUpdate) {
+	roleChanged := r.role.Load() != u.role
+	r.role.Store(u.role)
+	enabledChanged := r.enabled.Swap(u.enabled) != u.enabled
+	if (roleChanged || enabledChanged) && r.fsm.IsInState(fsm.StateTagPresent) {
+		r.triggerRestart()
 	}
 }
 
@@ -283,6 +302,11 @@ func (r *BatteryReader) triggerRestart() {
 	case r.restartChan <- struct{}{}:
 	default:
 	}
+}
+
+// SetRole hands a role change to the run loop, the only writer of role.
+func (r *BatteryReader) SetRole(role BatteryRole, enabled bool) {
+	tryUpdateChannel(r.roleChan, roleUpdate{role: role, enabled: enabled})
 }
 
 func (r *BatteryReader) SetEnabled(enabled bool) {

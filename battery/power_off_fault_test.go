@@ -58,8 +58,10 @@ func newPowerFaultReader(t *testing.T, index int) (*BatteryReader, *powerFaultHo
 	t.Cleanup(r.cleanupFaultManagement)
 	t.Cleanup(func() { r.fresh.stopTimer() })
 	r.service = &Service{redis: client}
-	r.index, r.role, r.enabled = index, BatteryRoleActive, true
-	r.vehicleState = VehicleStateReadyToDrive
+	r.index = index
+	r.role.Store(BatteryRoleActive)
+	r.enabled.Store(true)
+	r.vehicleState.Store(VehicleStateReadyToDrive)
 	r.data = liveFrame
 	r.data.SampleValid = true
 	return r, h
@@ -119,8 +121,8 @@ func TestUnexpectedPowerOffRequiresExpectedSupply(t *testing.T) {
 		setup func(*BatteryReader)
 	}{
 		{"startup idle", func(r *BatteryReader) { r.powerSample = BMSData{} }},
-		{"disabled", func(r *BatteryReader) { r.enabled = false }},
-		{"storage role", func(r *BatteryReader) { r.role = BatteryRoleInactive }},
+		{"disabled", func(r *BatteryReader) { r.enabled.Store(false) }},
+		{"storage role", func(r *BatteryReader) { r.role.Store(BatteryRoleInactive) }},
 		{"empty pack", func(r *BatteryReader) { r.data.LowSOC = true; r.data.Charge = 0 }},
 		{"different pack", func(r *BatteryReader) { r.data.SerialNumber = "different" }},
 		{"invalid acquisition", func(r *BatteryReader) { r.data.SampleValid = false }},
@@ -216,9 +218,9 @@ func TestUnexpectedPowerOffThroughNFCReadAndWrite(t *testing.T) {
 
 func TestUnexpectedPowerOffDoesNotArmWhileDisabled(t *testing.T) {
 	r, h := newPowerFaultReader(t, 0)
-	r.enabled = false
+	r.enabled.Store(false)
 	r.observePowerState()
-	r.enabled = true
+	r.enabled.Store(true)
 	r.data.State = BMSStateIdle
 	r.observePowerState()
 	if h.active {

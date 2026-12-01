@@ -117,32 +117,48 @@ func (r *BatteryReader) SendCheckPresenceReady() {
 }
 
 func (r *BatteryReader) GetEnabled() bool {
-	return r.enabled
+	return r.enabled.Load()
 }
 
 // GetSeatboxLockClosed returns the latched seatbox-closed value (not the raw
 // sensor) so the FSM's seatbox gate holds across a latch-sensor bounce while
 // ready-to-drive. See nextLatchedSeatboxClosed.
 func (r *BatteryReader) GetSeatboxLockClosed() bool {
-	return r.latchedSeatboxLockClosed
+	return r.latchedSeatboxLockClosed.Load()
 }
 
 func (r *BatteryReader) GetVehicleActive() bool {
-	return r.vehicleState == VehicleStateReadyToDrive
+	return r.vehicleState.Load() == VehicleStateReadyToDrive
+}
+
+// publishData makes the current r.data visible to FSM-loop decisions. Caller
+// holds nfcMu.
+func (r *BatteryReader) publishData() {
+	data := r.data
+	r.snapshot.Store(&data)
+}
+
+// dataSnapshot returns the pack data last published under nfcMu.
+func (r *BatteryReader) dataSnapshot() BMSData {
+	if p := r.snapshot.Load(); p != nil {
+		return *p
+	}
+	return BMSData{}
 }
 
 // isBatteryEmpty reports whether the pack is drained: the BMS itself flags low
 // SoC and the charge has reached zero. An empty pack is left to rest rather
 // than commanded active.
 func (r *BatteryReader) isBatteryEmpty() bool {
-	return r.data.LowSOC && r.data.Charge <= BMSMinSOC
+	data := r.dataSnapshot()
+	return data.LowSOC && data.Charge <= BMSMinSOC
 }
 
 // ShouldSendOn reports whether the heartbeat should command the pack ON. An
 // empty pack is sent OFF even when enabled, so we don't fight a BMS that
 // refuses to activate.
 func (r *BatteryReader) ShouldSendOn() bool {
-	if !r.enabled || r.isBatteryEmpty() {
+	if !r.enabled.Load() || r.isBatteryEmpty() {
 		return false
 	}
 	if a := r.packAdmission(); a != nil && a.shouldIsolate(r.index, time.Now(), r.service.config.MaxVoltageDelta.Load()) {
@@ -152,19 +168,20 @@ func (r *BatteryReader) ShouldSendOn() bool {
 }
 
 func (r *BatteryReader) CheckStateCorrect() bool {
-	if r.enabled && !r.isBatteryEmpty() {
-		if a := r.packAdmission(); a != nil && a.waiting(r.index, r.data.State) {
+	state := r.dataSnapshot().State
+	if r.enabled.Load() && !r.isBatteryEmpty() {
+		if a := r.packAdmission(); a != nil && a.waiting(r.index, state) {
 			return true
 		}
-		if r.data.State != BMSStateActive {
-			r.logger.Warn("State mismatch", "expected", BMSStateActive, "got", r.data.State)
+		if state != BMSStateActive {
+			r.logger.Warn("State mismatch", "expected", BMSStateActive, "got", state)
 			return false
 		}
 		return true
 	}
 
-	if r.data.State != BMSStateIdle && r.data.State != BMSStateAsleep {
-		r.logger.Warn("State mismatch", "expected", "idle or asleep", "got", r.data.State)
+	if state != BMSStateIdle && state != BMSStateAsleep {
+		r.logger.Warn("State mismatch", "expected", "idle or asleep", "got", state)
 		return false
 	}
 	return true
@@ -193,7 +210,7 @@ func (r *BatteryReader) GetOpenedTime(justInserted, justOpened bool) time.Durati
 	case justInserted:
 		return BMSTimeCmd
 	case justOpened:
-		if r.data.State == BMSStateAsleep {
+		if r.dataSnapshot().State == BMSStateAsleep {
 			return BMSTimeCmdFirstOpenedAsleep
 		}
 		return BMSTimeCmdFirstOpenedAwake
@@ -213,11 +230,11 @@ func (r *BatteryReader) GetInsertedTime(justInserted bool) time.Duration {
 }
 
 func (r *BatteryReader) IsInactive() bool {
-	return r.data.State != BMSStateActive
+	return r.dataSnapshot().State != BMSStateActive
 }
 
 func (r *BatteryReader) ZeroRetryCounters() {
-	r.data.EmptyOr0Data = 0
+	r.zeroRetryReset.Store(true)
 }
 
 // StopHeartbeatTimer also advances the heartbeat generation, so a fire that
@@ -254,17 +271,19 @@ func (r *BatteryReader) StopTimerIfBatteryEmpty() {
 	if r.isBatteryEmpty() {
 		r.logger.Debug("Battery empty, stopping heartbeat and reporting idle")
 		r.StopHeartbeatTimer()
+		r.nfcMu.Lock()
+		defer r.nfcMu.Unlock()
 		r.data.State = BMSStateIdle
 		r.sendStatusUpdate()
 	}
 }
 
 func (r *BatteryReader) IsRoleInactive() bool {
-	return r.role == BatteryRoleInactive
+	return r.role.Load() == BatteryRoleInactive
 }
 
 func (r *BatteryReader) GetHeartbeatInterval() time.Duration {
-	if r.role == BatteryRoleInactive {
+	if r.role.Load() == BatteryRoleInactive {
 		return r.service.config.OffUpdateTime
 	}
 	return r.service.config.HeartbeatTimeout
@@ -277,7 +296,7 @@ func (r *BatteryReader) updateLastCmdTime() {
 func (r *BatteryReader) ShouldKeepActiveOnSeatboxOpen() bool {
 	// Inactive-role slots never run the keep-active path: the wake-up cycle
 	// lights the battery LED, which we don't want on a slot we're not driving.
-	if r.role != BatteryRoleActive {
+	if r.role.Load() != BatteryRoleActive {
 		return false
 	}
 	return r.service.config.EffectiveKeepActiveOnSeatboxOpen()

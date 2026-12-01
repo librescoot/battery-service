@@ -190,10 +190,12 @@ func TestIsolationReaderSelectsOffWithoutChangingEnabled(t *testing.T) {
 	now := time.Now()
 	for i, voltage := range []uint{51000, 55000} {
 		observeWritten(s.admission, i, admissionFrame(voltage, BMSStateActive), now)
-		s.readers[i].enabled, s.readers[i].role = true, BatteryRoleActive
+		s.readers[i].enabled.Store(true)
+		s.readers[i].role.Store(BatteryRoleActive)
 		s.readers[i].data = admissionFrame(voltage, BMSStateActive)
+		s.readers[i].publishData()
 	}
-	if s.readers[0].ShouldSendOn() || !s.readers[1].ShouldSendOn() || !s.readers[0].enabled {
+	if s.readers[0].ShouldSendOn() || !s.readers[1].ShouldSendOn() || !s.readers[0].enabled.Load() {
 		t.Fatal("forced OFF selection changed the user enable flag or selected the survivor")
 	}
 	if !s.readers[0].admitCommandPolicy(fsm.BMSCmdOff, now, true) {

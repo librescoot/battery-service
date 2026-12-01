@@ -255,7 +255,10 @@ func (r *BatteryReader) energySampleFields() (int64, bool) {
 	return r.data.SampleTime.UnixMilli(), r.data.SampleValid && r.data.Present && !r.fresh.unconfirmed
 }
 
+// sendStatusUpdate publishes r.data to Redis and to FSM-loop decisions. Caller
+// holds nfcMu.
 func (r *BatteryReader) sendStatusUpdate() {
+	r.publishData()
 	r.noteFrameFreshness()
 
 	effectivePresent := r.data.Present

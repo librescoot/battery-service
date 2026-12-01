@@ -25,7 +25,7 @@ func (r *BatteryReader) startDiscovery() bool {
 	r.discovery = discoveryEvidence{}
 
 	pollPeriod := uint(DiscoveryPollFast)
-	if r.seatboxLockClosed {
+	if r.seatboxLockClosed.Load() {
 		pollPeriod = DiscoveryPollSlow
 	}
 
@@ -272,6 +272,9 @@ func (r *BatteryReader) readStatus() bool {
 // The second result says whether this read decoded a new state value; state is
 // parsed from status1 alone, so the frame that carries it is what is checked.
 func (r *BatteryReader) readStatusLocked() (bool, bool) {
+	if r.zeroRetryReset.Swap(false) {
+		r.data.EmptyOr0Data = 0
+	}
 	admissionSampleOK := false
 	var roundID uint64
 	var status0Start, status0End time.Time
@@ -367,7 +370,7 @@ func (r *BatteryReader) readStatusLocked() (bool, bool) {
 }
 
 func (r *BatteryReader) WriteCommand(cmd fsm.BMSCommand) {
-	correctiveOff := cmd == fsm.BMSCmdOff && r.enabled && r.role == BatteryRoleActive && !r.isBatteryEmpty()
+	correctiveOff := cmd == fsm.BMSCmdOff && r.enabled.Load() && r.role.Load() == BatteryRoleActive && !r.isBatteryEmpty()
 	_ = r.writeCommand(cmd, correctiveOff)
 }
 

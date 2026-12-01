@@ -21,6 +21,7 @@ func TestFirstSupplyAtReaderBoundaryInRTD(t *testing.T) {
 				a.observeMotion(!moving, admissionTestTime, admissionTestTime)
 				r := admissionTestReader(a, slot)
 				r.data = data
+				r.publishData()
 				for attempt := 0; attempt < 2; attempt++ {
 					if !r.admitCommand(fsm.BMSCmdOn, admissionTestTime) {
 						t.Fatal("sole qualified supply blocked in ready-to-drive")

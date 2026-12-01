@@ -429,7 +429,7 @@ func (s *Service) keepActiveOnSeatboxOpenSettingSpec() redisBoolSetting {
 
 func (s *Service) refreshKeepActiveReaders() {
 	for _, reader := range s.readers {
-		if reader != nil && reader.role == BatteryRoleActive {
+		if reader != nil && reader.role.Load() == BatteryRoleActive {
 			select {
 			case reader.keepActiveChan <- struct{}{}:
 			default:
@@ -621,14 +621,8 @@ func (s *Service) loadDualBatterySetting() {
 			s.admission.setRole(1, s.batteryConfig.Readers[1].Enabled && newRole == BatteryRoleActive)
 		}
 
-		// Also update the reader if it was already created
 		if len(s.readers) > 1 && s.readers[1] != nil {
-			s.readers[1].role = newRole
-			if newRole == BatteryRoleActive {
-				s.readers[1].enabled = true
-			} else {
-				s.readers[1].enabled = false
-			}
+			s.readers[1].SetRole(newRole, newRole == BatteryRoleActive)
 		}
 
 		s.logger.Info(fmt.Sprintf("Loaded scooter.dual-battery setting: %t (battery 1 role: %v)", dualBattery, newRole))
@@ -656,7 +650,7 @@ func (s *Service) handleDualBatterySettingChange() {
 	}
 
 	reader := s.readers[1]
-	oldRole := reader.role
+	oldRole := s.batteryConfig.Readers[1].Role
 	newRole := BatteryRoleInactive
 	if dualBattery {
 		newRole = BatteryRoleActive
@@ -671,26 +665,20 @@ func (s *Service) handleDualBatterySettingChange() {
 		s.admission.setRole(1, s.batteryConfig.Readers[1].Enabled && newRole == BatteryRoleActive)
 	}
 
-	reader.role = newRole
 	s.batteryConfig.Readers[1].Role = newRole
 
 	s.logger.Info(fmt.Sprintf("Scooter dual-battery setting changed: %v -> %v", oldRole, newRole))
 
-	// Update enabled state based on new role
-	if newRole == BatteryRoleInactive {
-		// Inactive batteries are always disabled
-		reader.SetEnabled(false)
-	} else if s.config.EffectiveKeepActiveOnSeatboxOpen() {
-		reader.SetEnabled(true)
-	} else {
-		// Active batteries follow seatbox state
-		seatboxLock, err := s.redis.HGet(s.ctx, "vehicle", "seatbox:lock").Result()
-		if err == nil {
-			closed := (seatboxLock == "closed")
-			reader.SetEnabled(closed)
+	// Inactive batteries are always disabled; active ones follow the seatbox
+	// unless kept active. The reader restarts its cycle to apply the change.
+	enabled := false
+	if newRole == BatteryRoleActive {
+		enabled = reader.GetEnabled()
+		if s.config.EffectiveKeepActiveOnSeatboxOpen() {
+			enabled = true
+		} else if seatboxLock, err := s.redis.HGet(s.ctx, "vehicle", "seatbox:lock").Result(); err == nil {
+			enabled = seatboxLock == "closed"
 		}
 	}
-
-	// Trigger restart to apply the new role
-	reader.triggerRestart()
+	reader.SetRole(newRole, enabled)
 }

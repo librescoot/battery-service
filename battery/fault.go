@@ -52,6 +52,7 @@ func (r *BatteryReader) initializeFaultManagement() {
 	}
 }
 
+// setFault requires nfcMu: activating a critical fault rewrites r.data.
 func (r *BatteryReader) setFault(fault BMSFault, present bool) {
 	r.faultMu.Lock()
 	defer r.faultMu.Unlock()
@@ -94,14 +95,22 @@ func (r *BatteryReader) setFaultLocked(fault BMSFault, present bool) {
 			state.Present = true
 		} else {
 			state.PendingSet = true
-			state.SetTimer = time.AfterFunc(config.DebounceTimeSet, func() {
+			var timer *time.Timer
+			timer = time.AfterFunc(config.DebounceTimeSet, func() {
+				r.nfcMu.Lock()
+				defer r.nfcMu.Unlock()
 				r.faultMu.Lock()
 				defer r.faultMu.Unlock()
+				// Superseded while this fire waited for the locks.
+				if state.SetTimer != timer {
+					return
+				}
 				r.activateFaultLocked(fault, config)
 				state.Present = true
 				state.PendingSet = false
 				state.SetTimer = nil
 			})
+			state.SetTimer = timer
 		}
 	} else {
 		if !state.Present {
@@ -112,14 +121,21 @@ func (r *BatteryReader) setFaultLocked(fault BMSFault, present bool) {
 			state.Present = false
 		} else {
 			state.PendingReset = true
-			state.ResetTimer = time.AfterFunc(config.DebounceTimeReset, func() {
+			var timer *time.Timer
+			timer = time.AfterFunc(config.DebounceTimeReset, func() {
+				r.nfcMu.Lock()
+				defer r.nfcMu.Unlock()
 				r.faultMu.Lock()
 				defer r.faultMu.Unlock()
+				if state.ResetTimer != timer {
+					return
+				}
 				r.deactivateFaultLocked(fault, config)
 				state.Present = false
 				state.PendingReset = false
 				state.ResetTimer = nil
 			})
+			state.ResetTimer = timer
 		}
 	}
 }
@@ -195,6 +211,8 @@ func (r *BatteryReader) clearNFCReaderError() {
 // observePowerState runs only after a complete, artifact-free NFC acquisition.
 // Detect the loss before admission consumes the new idle state and requalifies it.
 func (r *BatteryReader) observePowerState() {
+	// ShouldSendOn below reads the published snapshot.
+	r.publishData()
 	if !r.data.Present || !r.data.SampleValid {
 		return
 	}
@@ -202,7 +220,7 @@ func (r *BatteryReader) observePowerState() {
 		return
 	}
 	previous := r.powerSample
-	expectedOn := r.role == BatteryRoleActive && r.ShouldSendOn()
+	expectedOn := r.role.Load() == BatteryRoleActive && r.ShouldSendOn()
 	r.powerSample = BMSData{}
 	if expectedOn {
 		r.powerSample = r.data
@@ -219,7 +237,7 @@ func (r *BatteryReader) observePowerState() {
 		"previous_state", previous.State, "state", r.data.State,
 		"voltage_mv", r.data.Voltage, "current_ma", r.data.Current,
 		"charge", r.data.Charge, "bms_fault_code", r.data.FaultCode,
-		"serial", r.data.SerialNumber, "vehicle", r.vehicleState)
+		"serial", r.data.SerialNumber, "vehicle", r.vehicleState.Load())
 	r.setFault(BMSFaultUnexpectedPowerOff, true)
 }
 
@@ -242,7 +260,7 @@ func (r *BatteryReader) reportFault(fault BMSFault, config FaultConfig, present 
 			values["charge"] = r.data.Charge
 			values["bms-fault-code"] = r.data.FaultCode
 			values["serial-number"] = r.data.SerialNumber
-			values["vehicle-state"] = string(r.vehicleState)
+			values["vehicle-state"] = string(r.vehicleState.Load())
 		}
 		if err := r.service.redis.XAdd(r.ctx, &redis.XAddArgs{
 			Stream: "events:faults",

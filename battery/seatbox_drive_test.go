@@ -55,13 +55,16 @@ func (a *driveLatchActions) snapshot() []fsm.BMSCommand {
 func newDriveLatchReader(index int) (*BatteryReader, *driveLatchActions) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	r := &BatteryReader{
-		index: index, role: BatteryRoleActive, enabled: true,
-		vehicleState: VehicleStateParked, initCompleteSent: true,
+		index: index, initCompleteSent: true,
 		service: &Service{config: &ServiceConfig{}}, logger: logger,
 		restartChan:    make(chan struct{}, 1),
 		keepActiveChan: make(chan struct{}, 1),
 		data:           BMSData{Present: true, State: BMSStateActive, Charge: 80},
 	}
+	r.role.Store(BatteryRoleActive)
+	r.enabled.Store(true)
+	r.vehicleState.Store(VehicleStateParked)
+	r.publishData()
 	a := &driveLatchActions{BatteryReader: r}
 	r.fsm = fsm.New(a, logger)
 	r.handleSeatboxLockChange(true)
@@ -97,7 +100,7 @@ func TestSeatboxOpeningKeepsDriveHeartbeats(t *testing.T) {
 
 			for _, closed := range []bool{false, true, false, false} {
 				r.handleSeatboxLockChange(closed)
-				if r.seatboxLockClosed != closed || !r.GetSeatboxLockClosed() || !r.GetEnabled() || !r.ShouldSendOn() {
+				if r.seatboxLockClosed.Load() != closed || !r.GetSeatboxLockClosed() || !r.GetEnabled() || !r.ShouldSendOn() {
 					t.Fatalf("raw closed=%t: latch=%t enabled=%t sendOn=%t", closed, r.GetSeatboxLockClosed(), r.GetEnabled(), r.ShouldSendOn())
 				}
 				select {
@@ -170,6 +173,7 @@ func TestDriveSeatboxLatchPreservesOffDecisions(t *testing.T) {
 			case "empty":
 				r.data.LowSOC = true
 				r.data.Charge = 0
+				r.publishData()
 			case "disabled":
 				r.handleEnabledChange(false)
 			}

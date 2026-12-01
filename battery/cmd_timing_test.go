@@ -27,6 +27,7 @@ func TestGetOpenedTime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &BatteryReader{}
 			r.data.State = tc.state
+			r.publishData()
 			if got := r.GetOpenedTime(tc.justInserted, tc.justOpened); got != tc.want {
 				t.Errorf("GetOpenedTime(inserted=%t, opened=%t, state=%v) = %v, want %v",
 					tc.justInserted, tc.justOpened, tc.state, got, tc.want)

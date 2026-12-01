@@ -15,6 +15,7 @@ func TestAdmissionDeferredInactiveStateDoesNotTriggerRecovery(t *testing.T) {
 				r := admissionTestReader(a, 0)
 				now := time.Now()
 				r.data = admissionFrame(53000, state)
+				r.publishData()
 				observeWritten(a, 1, admissionFrame(53020, BMSStateActive), now)
 				switch evidence {
 				case "expired observation":
@@ -46,6 +47,7 @@ func TestAdmissionDeferredStateDoesNotHideActivationFailure(t *testing.T) {
 			a := newAdmissionTestPolicy()
 			r := admissionTestReader(a, 0)
 			r.data = admissionFrame(53000, BMSStateIdle)
+			r.publishData()
 			observeWritten(a, 0, r.data, time.Now())
 			switch kind {
 			case "held":
@@ -54,8 +56,10 @@ func TestAdmissionDeferredStateDoesNotHideActivationFailure(t *testing.T) {
 				a.slots[0].held, a.slots[0].offPending = true, true
 			case "unknown":
 				r.data.State = BMSStateUnknown
+				r.publishData()
 			case "invalid state":
 				r.data.State = BMSState(0x12345678)
+				r.publishData()
 			case "not coordinated":
 				a.coordinated = false
 			}
@@ -71,11 +75,12 @@ func TestAdmissionDeferredStatePreservesRunningSupplyAndDisable(t *testing.T) {
 	r := admissionTestReader(a, 0)
 	now := time.Now()
 	r.data = admissionFrame(53000, BMSStateActive)
+	r.publishData()
 	observeWritten(a, 0, r.data, now.Add(-admissionMaxAge-time.Second))
 	if !r.admitCommand(fsm.BMSCmdOn, now) || !r.CheckStateCorrect() {
 		t.Fatal("running supply lost its heartbeat after evidence expiry")
 	}
-	r.enabled = false
+	r.enabled.Store(false)
 	if r.ShouldSendOn() || r.CheckStateCorrect() {
 		t.Fatal("explicit disable was bypassed")
 	}

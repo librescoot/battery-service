@@ -14,6 +14,7 @@ func TestDriveStateGateAtReaderCommandBoundary(t *testing.T) {
 			a, now := stoppedSwapPolicy(t, false, true, "off", target, "tag")
 			r := admissionTestReader(a, target)
 			r.data = a.slots[target].frame
+			r.publishData()
 			if r.admitCommand(fsm.BMSCmdOn, now) {
 				t.Fatal("reader allowed new ON in ready-to-drive")
 			}
@@ -22,6 +23,7 @@ func TestDriveStateGateAtReaderCommandBoundary(t *testing.T) {
 			}
 			now = requalifyAfterParking(t, a, now)
 			r.data = a.slots[target].frame
+			r.publishData()
 			if !r.admitCommand(fsm.BMSCmdOn, now) {
 				t.Fatal("reader did not admit qualified pack after parking")
 			}

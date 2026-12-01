@@ -17,6 +17,7 @@ func TestAdmissionUnconfirmedTagNeedsWakeWithoutOn(t *testing.T) {
 				r := admissionTestReader(a, 0)
 				now := time.Now()
 				r.data = admissionFrame(53000, state)
+				r.publishData()
 				a.tag(0, []byte("first"))
 				if identity != "first observation" {
 					observeWritten(a, 0, r.data, now)
@@ -73,11 +74,13 @@ func (a *admissionWakeActions) WriteCommand(cmd fsm.BMSCommand) {
 func (a *admissionWakeActions) ReadStatus() error {
 	if a.wakePending {
 		a.data.State = BMSStateIdle
+		a.publishData()
 		a.data.Voltage++
 		a.wakePending = false
 	}
 	if a.onPending {
 		a.data.State = BMSStateActive
+		a.publishData()
 		a.onPending = false
 	}
 	now := time.Now()
@@ -99,6 +102,7 @@ func TestAdmissionFSMWakesUnconfirmedTagBeforeOn(t *testing.T) {
 				r.service.logger = r.logger
 				r.service.config.MaxVoltageDelta.Store(DefaultMaxVoltageDeltaMV)
 				r.data = admissionFrame(53000, state)
+				r.publishData()
 				a.observe(slot, r.data, time.Now())
 				a.observeAbsent(1-slot, time.Now())
 				actions := &admissionWakeActions{driveLatchActions: base}

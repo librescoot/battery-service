@@ -23,6 +23,7 @@ func TestIsBatteryEmpty(t *testing.T) {
 			r := &BatteryReader{}
 			r.data.LowSOC = tc.lowSOC
 			r.data.Charge = tc.charge
+			r.publishData()
 			if got := r.isBatteryEmpty(); got != tc.want {
 				t.Errorf("isBatteryEmpty(lowSOC=%t, charge=%d) = %t, want %t", tc.lowSOC, tc.charge, got, tc.want)
 			}
@@ -46,9 +47,10 @@ func TestShouldSendOn(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &BatteryReader{}
-			r.enabled = tc.enabled
+			r.enabled.Store(tc.enabled)
 			r.data.LowSOC = tc.lowSOC
 			r.data.Charge = tc.charge
+			r.publishData()
 			if got := r.ShouldSendOn(); got != tc.want {
 				t.Errorf("ShouldSendOn(enabled=%t, lowSOC=%t, charge=%d) = %t, want %t",
 					tc.enabled, tc.lowSOC, tc.charge, got, tc.want)
@@ -78,10 +80,11 @@ func TestCheckStateCorrect(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &BatteryReader{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-			r.enabled = tc.enabled
+			r.enabled.Store(tc.enabled)
 			r.data.LowSOC = tc.lowSOC
 			r.data.Charge = tc.charge
 			r.data.State = tc.state
+			r.publishData()
 			if got := r.CheckStateCorrect(); got != tc.want {
 				t.Errorf("CheckStateCorrect(enabled=%t, empty=%t, state=%v) = %t, want %t",
 					tc.enabled, tc.lowSOC && tc.charge == 0, tc.state, got, tc.want)

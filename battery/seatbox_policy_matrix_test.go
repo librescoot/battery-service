@@ -29,28 +29,32 @@ func TestSeatboxPolicyMatrix(t *testing.T) {
 						for _, sequence := range sequences {
 							t.Run(fmt.Sprintf("manual=%t/aux=%t/%s/slot%d/%s/%s/%s", mode&1 != 0, mode&2 != 0, role, slot, vehicle, pack, sequence.name), func(t *testing.T) {
 								r, _ := newDriveLatchReader(slot)
-								r.role = role
-								r.enabled = role == BatteryRoleActive
-								r.vehicleState = vehicle
+								r.role.Store(role)
+								r.enabled.Store(role == BatteryRoleActive)
+								r.vehicleState.Store(vehicle)
 								r.service.config.KeepActiveOnSeatboxOpen.Store(mode&1 != 0)
 								r.service.config.AuxLowKeepActive.Store(mode&2 != 0)
 								switch pack {
 								case "idle":
 									r.data.State = BMSStateIdle
+									r.publishData()
 								case "asleep":
 									r.data.State = BMSStateAsleep
+									r.publishData()
 								case "unknown":
 									r.data.State = BMSStateUnknown
+									r.publishData()
 								case "empty":
 									r.data.Charge, r.data.LowSOC = 0, true
+									r.publishData()
 								}
 								for step, closed := range sequence.closed {
 									r.handleSeatboxLockChange(closed)
 									wantClosed := closed || vehicle == VehicleStateReadyToDrive
 									wantKeep := role == BatteryRoleActive && mode != 0
 									wantEnabled := role == BatteryRoleActive && (mode != 0 || wantClosed)
-									if r.seatboxLockClosed != closed || r.GetSeatboxLockClosed() != wantClosed || r.GetEnabled() != wantEnabled || r.ShouldKeepActiveOnSeatboxOpen() != wantKeep || r.ShouldSendOn() != (wantEnabled && pack != "empty") {
-										t.Fatalf("step %d closed=%t: raw=%t latch=%t enabled=%t keep=%t ON=%t", step, closed, r.seatboxLockClosed, r.GetSeatboxLockClosed(), r.GetEnabled(), r.ShouldKeepActiveOnSeatboxOpen(), r.ShouldSendOn())
+									if r.seatboxLockClosed.Load() != closed || r.GetSeatboxLockClosed() != wantClosed || r.GetEnabled() != wantEnabled || r.ShouldKeepActiveOnSeatboxOpen() != wantKeep || r.ShouldSendOn() != (wantEnabled && pack != "empty") {
+										t.Fatalf("step %d closed=%t: raw=%t latch=%t enabled=%t keep=%t ON=%t", step, closed, r.seatboxLockClosed.Load(), r.GetSeatboxLockClosed(), r.GetEnabled(), r.ShouldKeepActiveOnSeatboxOpen(), r.ShouldSendOn())
 									}
 								}
 							})
@@ -103,7 +107,10 @@ func testKeepActiveSettingTransitions(t *testing.T, runFSM bool) {
 								}
 								s, _ := admissionSettingService(t, values)
 								r, actions := newDriveLatchReader(slot)
-								r.role, r.enabled, r.vehicleState, r.service = role, role == BatteryRoleActive, vehicle, s
+								r.role.Store(role)
+								r.enabled.Store(role == BatteryRoleActive)
+								r.vehicleState.Store(vehicle)
+								r.service = s
 								s.readers = make([]*BatteryReader, 2)
 								s.readers[slot] = r
 								s.config.KeepActiveOnSeatboxOpen.Store(from&1 != 0)

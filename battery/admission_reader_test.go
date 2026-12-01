@@ -13,11 +13,13 @@ func admissionTestReader(a *packAdmission, index int) *BatteryReader {
 	config := &ServiceConfig{}
 	config.MaxVoltageDelta.Store(DefaultMaxVoltageDeltaMV)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return &BatteryReader{
-		index: index, enabled: true,
+	r := &BatteryReader{
+		index:   index,
 		logger:  logger,
 		service: &Service{config: config, admission: a, logger: logger},
 	}
+	r.enabled.Store(true)
+	return r
 }
 
 func TestAdmissionCommandBoundary(t *testing.T) {
@@ -49,6 +51,7 @@ func TestAdmissionWaitingDoesNotRequestOffOrRecovery(t *testing.T) {
 	r := admissionTestReader(a, 0)
 	now := time.Now()
 	r.data = admissionFrame(51000, BMSStateIdle)
+	r.publishData()
 	observeWritten(a, 0, r.data, now)
 	observeWritten(a, 1, admissionFrame(55000, BMSStateActive), now)
 	if !r.ShouldSendOn() {
@@ -61,8 +64,9 @@ func TestAdmissionWaitingDoesNotRequestOffOrRecovery(t *testing.T) {
 		t.Fatal("a waiting idle pack must not enter the mismatch recovery loop")
 	}
 	// Seatbox/explicit disable still expects the pack to be OFF.
-	r.enabled = false
+	r.enabled.Store(false)
 	r.data.State = BMSStateActive
+	r.publishData()
 	if r.ShouldSendOn() || r.CheckStateCorrect() {
 		t.Fatal("admission waiting bypassed explicit OFF behavior")
 	}

@@ -169,26 +169,54 @@ func useRigDialer(t *testing.T) *rigDialer {
 	return d
 }
 
-// newRigReader builds a reader whose FSM drives the real BatteryReader
-// actions against rigController. Call it inside a synctest bubble.
-func newRigReader(t *testing.T) (*BatteryReader, *rigController) {
+// buildRigReader builds a reader on rigController with every run-loop channel
+// and Redis answering the vehicle hash; its FSM is not started.
+func buildRigReader(t *testing.T) (*BatteryReader, *rigController) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	client := redis.NewClient(&redis.Options{Addr: "unused", MaxRetries: -1})
+	client.AddHook(&admissionRedisHook{values: map[string]string{
+		"vehicle/state": string(VehicleStateParked), "vehicle/seatbox:lock": "closed",
+	}})
 	client.AddHook(&absenceRedisHook{})
 	config := &ServiceConfig{HeartbeatTimeout: 40 * time.Second, OffUpdateTime: 30 * time.Minute}
 	s := &Service{ctx: context.Background(), redis: client, config: config, logger: logger,
 		stdLogger: log.New(io.Discard, "", 0)}
 	c := &rigController{uid: []byte{1, 2, 3, 4}}
 	r := &BatteryReader{
-		index: 0, role: BatteryRoleActive, enabled: true,
+		index:   0,
 		service: s, ctx: s.ctx, logger: logger, hal: c,
-		vehicleState: VehicleStateParked, seatboxLockClosed: true, latchedSeatboxLockClosed: true,
-		restartChan:    make(chan struct{}, 1),
-		keepActiveChan: make(chan struct{}, 1),
+		stopChan:         make(chan struct{}),
+		restartChan:      make(chan struct{}, 1),
+		vehicleStateChan: make(chan VehicleState, 1),
+		seatboxLockChan:  make(chan bool, 1),
+		enabledChan:      make(chan bool, 1),
+		keepActiveChan:   make(chan struct{}, 1),
+		roleChan:         make(chan roleUpdate, 1),
 	}
+	s.readers = []*BatteryReader{r}
+	r.role.Store(BatteryRoleActive)
+	r.enabled.Store(true)
+	r.vehicleState.Store(VehicleStateParked)
+	r.seatboxLockClosed.Store(true)
+	r.latchedSeatboxLockClosed.Store(true)
 	r.initializeFaultManagement()
 	r.fsm = fsm.New(r, logger)
+	t.Cleanup(func() {
+		r.StopHeartbeatTimer()
+		r.fresh.stopTimer()
+		r.cleanupFaultManagement()
+		r.releaseInhibitor()
+		_ = client.Close()
+	})
+	return r, c
+}
+
+// newRigReader builds a rig reader and starts its FSM. Call it inside a
+// synctest bubble.
+func newRigReader(t *testing.T) (*BatteryReader, *rigController) {
+	t.Helper()
+	r, c := buildRigReader(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := r.fsm.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -197,11 +225,9 @@ func newRigReader(t *testing.T) (*BatteryReader, *rigController) {
 		cancel()
 		// Let an in-flight simulated discovery finish so the event loop exits.
 		time.Sleep(10 * time.Second)
-		r.StopHeartbeatTimer()
-		r.fresh.stopTimer()
-		r.cleanupFaultManagement()
-		r.releaseInhibitor()
-		_ = client.Close()
+		// Taking the machine lock orders the event loop's writes before the
+		// cleanup below.
+		_ = r.fsm.State()
 	})
 	return r, c
 }
