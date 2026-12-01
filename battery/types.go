@@ -43,6 +43,9 @@ func (s BMSState) String() string {
 type VehicleState string
 
 const (
+	// VehicleStateUnknown means no vehicle state has been read. It is neither
+	// a drive nor a non-drive state.
+	VehicleStateUnknown                    VehicleState = ""
 	VehicleStateStandby                    VehicleState = "stand-by"
 	VehicleStateParked                     VehicleState = "parked"
 	VehicleStateHopOn                      VehicleState = "hop-on"

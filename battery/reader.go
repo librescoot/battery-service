@@ -12,6 +12,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// initCompleteTimeout bounds how long the FSM waits for initial Redis state.
+const initCompleteTimeout = 5 * time.Second
+
 func NewBatteryReader(index int, role BatteryRole, deviceName string, logLevel int, service *Service) (*BatteryReader, error) {
 	reader := &BatteryReader{
 		index:      index,
@@ -101,31 +104,7 @@ func (r *BatteryReader) run() {
 
 	r.checkInitComplete()
 
-	go func() {
-		time.Sleep(5 * time.Second)
-		if r.initCompleteSent {
-			return
-		}
-		// Only fill in defaults for state we never received. If Redis already
-		// gave us a real value (initComplete.* already true), keep it — the
-		// previous behaviour of unconditionally setting seatboxLockClosed=false
-		// turned the FSM down the seatbox-open path and left an active
-		// battery stuck in idle. See bean librescoot-5u06.
-		if !r.initComplete.VehicleState {
-			r.vehicleState = VehicleStateStandby
-			r.initComplete.VehicleState = true
-			r.logger.Warn("Initialization timeout, defaulting vehicle state to stand-by")
-		}
-		if !r.initComplete.SeatboxLock {
-			// Conservative default: assume closed (the dominant resting state)
-			// rather than the historical 'open', so a missing seatbox key
-			// doesn't dump a freshly inserted battery down the idle path.
-			r.seatboxLockClosed = true
-			r.initComplete.SeatboxLock = true
-			r.logger.Warn("Initialization timeout, defaulting seatbox lock to closed")
-		}
-		r.checkInitComplete()
-	}()
+	initTimeout := time.After(initCompleteTimeout)
 
 	for {
 		select {
@@ -147,8 +126,31 @@ func (r *BatteryReader) run() {
 
 		case <-r.keepActiveChan:
 			r.handleKeepActiveChange()
+
+		case <-initTimeout:
+			r.handleInitTimeout()
 		}
 	}
+}
+
+// handleInitTimeout starts the FSM when Redis has not supplied every initial
+// value in time. Only values never received are filled in. A missing vehicle
+// state stays unknown; a missing seatbox lock defaults to closed, the resting
+// state, so a freshly inserted battery doesn't take the idle path.
+func (r *BatteryReader) handleInitTimeout() {
+	if r.initCompleteSent {
+		return
+	}
+	if !r.initComplete.VehicleState {
+		r.initComplete.VehicleState = true
+		r.logger.Warn("Initialization timeout, vehicle state unknown")
+	}
+	if !r.initComplete.SeatboxLock {
+		r.seatboxLockClosed = true
+		r.initComplete.SeatboxLock = true
+		r.logger.Warn("Initialization timeout, defaulting seatbox lock to closed")
+	}
+	r.checkInitComplete()
 }
 
 func (r *BatteryReader) handleRestart() {

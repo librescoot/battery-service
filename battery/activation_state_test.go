@@ -7,7 +7,7 @@ import (
 )
 
 func TestFirstQualifiedSupplyAllowsReadyToDrive(t *testing.T) {
-	states := append([]VehicleState{VehicleStateReadyToDrive, VehicleStateOther, ""}, nonDriveTestStates...)
+	states := append([]VehicleState{VehicleStateReadyToDrive, VehicleStateOther, VehicleStateUnknown}, nonDriveTestStates...)
 	for _, state := range states {
 		for slot := 0; slot < 2; slot++ {
 			t.Run(fmt.Sprintf("%s/slot%d", state, slot), func(t *testing.T) {
@@ -17,7 +17,7 @@ func TestFirstQualifiedSupplyAllowsReadyToDrive(t *testing.T) {
 				a.tag(slot, []byte{byte(slot + 1)})
 				observeWritten(a, slot, admissionFrame(55000, BMSStateIdle), admissionTestTime)
 				a.observeAbsent(1-slot, admissionTestTime)
-				requireAdmission(t, a, slot, admissionTestTime, nonDrivingVehicle(state) || state == VehicleStateReadyToDrive)
+				requireAdmission(t, a, slot, admissionTestTime, state != VehicleStateOther)
 			})
 		}
 	}
@@ -105,7 +105,7 @@ func TestFreshMotionOverridesStationaryVehicleState(t *testing.T) {
 // Only ready-to-drive can admit a second supply outside the non-drive states,
 // and only after the ECU has reported standstill; other states never do.
 func TestSecondSupplyOutsideNonDriveStatesNeedsReadyToDriveStandstill(t *testing.T) {
-	for _, state := range []VehicleState{VehicleStateReadyToDrive, VehicleStateOther, ""} {
+	for _, state := range []VehicleState{VehicleStateReadyToDrive, VehicleStateOther, VehicleStateUnknown} {
 		t.Run(string(state), func(t *testing.T) {
 			a := samplingPolicy()
 			a.setVehicleAt(state, admissionTestTime.Add(-time.Hour))

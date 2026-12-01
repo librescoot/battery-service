@@ -350,7 +350,10 @@ func (a *packAdmission) requestOn(index int, now time.Time, maxDelta uint64) (al
 	}
 	// An uncertain or pending peer still counts as possible parallel power.
 	if !nonDrivingVehicle(a.vehicle) {
-		if a.vehicle != VehicleStateReadyToDrive {
+		// An unknown vehicle state still lets a sole supply run, so the AUX
+		// battery keeps charging; it never admits a second pack.
+		soleSupply := !peer.held && !peer.offPending
+		if a.vehicle != VehicleStateReadyToDrive && !(a.vehicle == VehicleStateUnknown && soleSupply) {
 			return false, "waiting for non-drive vehicle state"
 		}
 		if (peer.held || peer.offPending) && !a.stationaryLocked(now) {

@@ -24,7 +24,6 @@ func NewService(config *ServiceConfig, batteryConfig *BatteryConfiguration, logg
 		ctx:               ctx,
 		cancel:            cancel,
 		debug:             debugMode,
-		vehicleState:      VehicleStateStandby,
 		readers:           make([]*BatteryReader, len(batteryConfig.Readers)),
 		admissionRequests: make(chan struct{}, 1),
 		admissionReady:    make(chan struct{}, 1),
@@ -207,12 +206,13 @@ func (s *Service) runRedisSubscriber() {
 
 // loadInitialVehicleState reads the vehicle state and seatbox lock from Redis
 // before the readers start, so each reader's init completes against real
-// values instead of the 5-second timeout fallback. A missing seatbox key
+// values instead of the 5-second timeout fallback. A missing vehicle state
+// stays unknown, which blocks only second-pack admission. A missing seatbox key
 // defaults to closed (the resting state), so a reader waking up between
 // vehicle-service publishes doesn't take the "seatbox open" path and walk a
 // running pack through StateSendOff/StateSendOpened instead of heartbeat.
 func (s *Service) loadInitialVehicleState() {
-	vehicleState := VehicleStateStandby
+	vehicleState := VehicleStateUnknown
 	if raw, err := s.redis.HGet(s.ctx, "vehicle", "state").Result(); err == nil {
 		vehicleState = VehicleState(raw)
 	} else if err != redis.Nil {
@@ -222,7 +222,11 @@ func (s *Service) loadInitialVehicleState() {
 	if s.admission != nil {
 		s.admission.setVehicle(vehicleState)
 	}
-	s.logger.Info(fmt.Sprintf("Initial vehicle state: %s", vehicleState))
+	if vehicleState == VehicleStateUnknown {
+		s.logger.Info("Initial vehicle state: unknown")
+	} else {
+		s.logger.Info(fmt.Sprintf("Initial vehicle state: %s", vehicleState))
+	}
 
 	// Default to closed (true) when the key is missing, matching the reader's
 	// own 5-second timeout fallback and the resting state. Defaulting to open
@@ -240,7 +244,9 @@ func (s *Service) loadInitialVehicleState() {
 
 	for _, reader := range s.readers {
 		if reader != nil {
-			reader.SendVehicleStateChange(vehicleState)
+			if vehicleState != VehicleStateUnknown {
+				reader.SendVehicleStateChange(vehicleState)
+			}
 			reader.SendSeatboxLockChange(seatboxClosed)
 		}
 	}
@@ -249,7 +255,13 @@ func (s *Service) loadInitialVehicleState() {
 func (s *Service) handleVehicleStateMessage() {
 	vehicleState, err := s.redis.HGet(s.ctx, "vehicle", "state").Result()
 	if err != nil {
+		// Readers keep their last state; only admission treats the vehicle as
+		// unknown until the next report.
 		s.logger.Error(fmt.Sprintf("Failed to fetch vehicle state: %v", err))
+		s.vehicleState = VehicleStateUnknown
+		if s.admission != nil {
+			s.admission.setVehicle(VehicleStateUnknown)
+		}
 		return
 	}
 
