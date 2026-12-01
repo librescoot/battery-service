@@ -315,11 +315,19 @@ func buildDefinition(data *fsmData) *librefsm.Definition {
 		).
 
 		// Tag Absent - tag was present but now gone, poll for return
+		// Restart and departure are blocked here: as self-transitions they would
+		// re-run OnEnter without OnExit, start a second poller and push the
+		// watchdog back.
 		State(StateTagAbsent,
 			librefsm.WithParent(StateDiscoverTag),
 			librefsm.WithTimeout(timeCheckReader, EvCheckReaderTimeout),
+			librefsm.WithBlockedEvents(EvRestart, EvTagDeparted),
 			librefsm.WithOnEnter(func(c *librefsm.Context) error {
 				d := c.Data.(*fsmData)
+				if d.tagAbsentCancel != nil {
+					d.tagAbsentCancel()
+					d.tagAbsentCancel = nil
+				}
 				if err := d.actions.StartDiscovery(); err != nil {
 					d.log.Error("failed to start discovery", "error", err)
 					c.Send(librefsm.Event{ID: EvReinit})
@@ -365,9 +373,12 @@ func buildDefinition(data *fsmData) *librefsm.Definition {
 		// ================================================================
 
 		// Tag Present - parent for all tag communication states
+		// A late arrival from the discovery poller must not drop a present tag
+		// back into discovery.
 		State(StateTagPresent,
 			librefsm.WithParent(StateNFCReaderOn),
 			librefsm.WithDefaultChild(StateCondCheckPresence),
+			librefsm.WithBlockedEvents(EvTagArrived),
 			librefsm.WithOnEnter(func(c *librefsm.Context) error {
 				c.Data.(*fsmData).tagPresent.Store(true)
 				return nil
@@ -403,11 +414,17 @@ func buildDefinition(data *fsmData) *librefsm.Definition {
 		// Check Presence - send inserted command, then poll ReadStatus with
 		// exponential backoff. Exits early via EvCheckPresenceReady on the
 		// first successful read, or at timeCheckPresence via EvCheckPresenceTimeout.
+		// Restart is blocked while presence is already being verified.
 		State(StateCheckPresence,
 			librefsm.WithParent(StateTagPresent),
 			librefsm.WithTimeout(timeCheckPresence, EvCheckPresenceTimeout),
+			librefsm.WithBlockedEvents(EvRestart),
 			librefsm.WithOnEnter(func(c *librefsm.Context) error {
 				d := c.Data.(*fsmData)
+				if d.checkPresenceCancel != nil {
+					d.checkPresenceCancel()
+					d.checkPresenceCancel = nil
+				}
 				d.log.Info("entering check_presence",
 					"timeout", timeCheckPresence,
 					"poll_min", checkPresencePollMin,
@@ -751,16 +768,6 @@ func buildDefinition(data *fsmData) *librefsm.Definition {
 		Transition(StateTagAbsent, EvTagArrived, StateTagPresent,
 			librefsm.WithAction(markJustInsertedAction),
 		).
-		Transition(StateTagAbsent, EvRestart, StateTagAbsent,
-			librefsm.WithAction(func(c *librefsm.Context) error {
-				d := c.Data.(*fsmData)
-				if err := d.actions.StartDiscovery(); err != nil {
-					d.log.Error("failed to restart discovery", "error", err)
-					c.Send(librefsm.Event{ID: EvReinit})
-				}
-				return nil
-			}),
-		).
 
 		// Tag Present parent transitions (apply to ALL child states including condition states)
 		Transition(StateTagPresent, EvTagDeparted, StateDiscoverTag).
@@ -774,9 +781,6 @@ func buildDefinition(data *fsmData) *librefsm.Definition {
 		Transition(StateTagPresent, EvSeatboxClosed, StateWaitLastCmd).
 
 		// Check Presence transitions
-		// Absorb EvRestart during check_presence - prevents restart loops while
-		// already verifying tag presence. Self-transition is a no-op (LCA = self).
-		Transition(StateCheckPresence, EvRestart, StateCheckPresence).
 		Transition(StateCheckPresence, EvCheckPresenceTimeout, StateCondCheckPresence).
 		Transition(StateCheckPresence, EvCheckPresenceReady, StateCondCheckPresence).
 
