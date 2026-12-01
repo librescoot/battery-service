@@ -3,7 +3,7 @@ module battery-service
 go 1.24.0
 
 require (
-	github.com/librescoot/librefsm v0.6.1
+	github.com/librescoot/librefsm v0.6.2
 	github.com/librescoot/pn7150 v0.1.13-0.20261108141842-77f89aeb6a5e
 	github.com/redis/go-redis/v9 v9.18.0
 )
