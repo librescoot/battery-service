@@ -47,7 +47,10 @@ or confirmed pack departure clears the active fault; history remains in the
 bounded stream. The fault does not mark the pack absent or change power policy.
 
 The service subscribes to `vehicle`, `settings`, and `aux-battery`. Vehicle `state` and
-`seatbox:lock` changes control reader behavior.
+`seatbox:lock` changes control reader behavior. A missing or unreadable
+`vehicle[state]` is treated as unknown, not as `stand-by`. If Redis supplies no
+vehicle state within 5 seconds of startup, the reader starts its NFC cycle
+without one; a missing seatbox lock defaults to closed.
 
 A closed seatbox is latched while the vehicle is `ready-to-drive`. Opening the
 seatbox during that state does not disable an enabled battery or interrupt its
@@ -85,7 +88,16 @@ absence of one notification is not an empty-slot result. RF absence also does
 not establish electrical OFF: admission retains possible running supplies and
 unresolved power commands. No OFF command is sent by discovery cleanup.
 Pack fault handling and power-management rules are unchanged; recovery does not
-hold a permanent suspend inhibitor.
+hold a permanent suspend inhibitor. Restart and departure events during a search
+neither start a second poller nor push the watchdog back, a restart during the
+insertion presence check does not repeat its `INSERTED_IN_SCOOTER` command, and a
+late arrival from the discovery poller does not interrupt a present pack.
+
+NFC transactions hold pm-service's suspend inhibitor. A heartbeat cycle holds one
+connection from its first command until it waits for the next heartbeat; a write
+outside such a cycle holds its own for the write only. A failed acquisition is
+attempted once; the next attempt follows 30 seconds later, and writes in between
+proceed without suspend protection.
 
 ## Configuration
 
@@ -145,11 +157,14 @@ The shared rules are:
   in experimental voltage/SOC selection.
 - The first qualified supply may start in `ready-to-drive`, in either slot,
   provided the peer is not a possible live supply. A pending/uncertain peer ON or
-  OFF still counts as possible power. Unknown vehicle states block new activation.
+  OFF still counts as possible power. It may also start while the vehicle state is
+  missing, so the AUX battery keeps charging. Unrecognized vehicle states block
+  new activation.
 - Adding another supply requires standstill: a known non-drive state such as
   `parked` or `stand-by` that has held for 5 seconds, or `ready-to-drive` with the
   ECU reporting zero rpm, zero speed and throttle off continuously for 5 seconds.
-  Unknown vehicle states block new activation. Established supplies retain their
+  Missing and unrecognized vehicle states block it; after a missing state the
+  5 seconds start at the first non-drive report. Established supplies retain their
   heartbeat permission across state changes.
 - A second pack also requires fresh voltage qualification. A fresh movement or
   throttle report vetoes it in any state. In `ready-to-drive`, missing ECU data is
@@ -187,7 +202,7 @@ status stops these foreground retries; periodic sampling remains available.
 With both readers configured for active roles,
 rounds are attempted regardless of vehicle state, including `stand-by`, while a
 decision is open. Sampling alone does not authorize activation;
-unknown states block new activation. Second-pack admission always requires
+unknown states block second-pack activation. Second-pack admission always requires
 standstill, as described above.
 The baseline guard requires a fresh paired acquisition within the configured
 voltage limit before a second pack can join. Pending second-pack ON retries
@@ -232,6 +247,10 @@ Movement and throttle transitions invalidate readings.
 
 A newly selected tag needs one observed payload change within the same identity
 to confirm that its memory has been refreshed; the opposite-side tag can hold an old snapshot.
+While a tag is unconfirmed the reader requests an early heartbeat cycle every
+3 seconds, for up to 9 seconds. The request waits for a running cycle to reach
+its idle point, so it never shortens the 400 ms command spacing or skips the
+status read between ON and the next `SEATBOX_CLOSED`.
 An unconfirmed inactive tag continues through the insertion wake-up sequence
 while ON remains blocked. Once confirmed, a pack waiting for admission stays
 inactive without repeating that recovery sequence.
