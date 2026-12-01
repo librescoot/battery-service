@@ -1,6 +1,6 @@
 module battery-service
 
-go 1.24.0
+go 1.25.0
 
 require (
 	github.com/librescoot/librefsm v0.6.2
