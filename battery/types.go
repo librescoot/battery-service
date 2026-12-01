@@ -426,8 +426,9 @@ type BatteryReader struct {
 	lastSuccessfulComm time.Time
 	commsFaultCount    int
 
-	// Power management
-	suspendInhibitor *SuspendInhibitor
+	// Power management; FSM goroutine only
+	suspendInhibitor  *SuspendInhibitor
+	inhibitorFailedAt time.Time
 }
 
 type FaultState struct {

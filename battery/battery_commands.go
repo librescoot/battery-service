@@ -1,55 +1,40 @@
 package battery
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
 
-// inhibitorBackoff is the exponential schedule between retries. Total budget
-// before falling back is ~1.85s of sleep + up to 5×3s of socket dial timeouts =
-// ~17s worst case before takeInhibitor returns.
-var inhibitorBackoff = []time.Duration{
-	100 * time.Millisecond,
-	250 * time.Millisecond,
-	500 * time.Millisecond,
-	1 * time.Second,
-}
+// inhibitorRetryCooldown spaces acquisition attempts after a failure, so an
+// unreachable pm-service costs one dial per cooldown instead of one per NFC
+// write. Writes in the meantime proceed without suspend protection.
+const inhibitorRetryCooldown = 30 * time.Second
 
-func (r *BatteryReader) takeInhibitor() error {
+var errInhibitorCooldown = errors.New("suspend inhibitor unavailable, retry pending")
+
+// takeInhibitor reports whether this call acquired the inhibitor. Only the
+// acquirer releases it, so a cycle-level holder keeps it across its writes.
+func (r *BatteryReader) takeInhibitor() (owned bool, err error) {
 	if r.suspendInhibitor != nil && r.suspendInhibitor.IsActive() {
-		r.logger.Debug("Inhibitor already acquired")
-		return nil
+		return false, nil
 	}
-
-	attempts := len(inhibitorBackoff) + 1
-	var lastErr error
-	for attempt := 0; attempt < attempts; attempt++ {
-		inhibitor, err := NewSuspendInhibitor(
-			"BATTERY_NFC_TRANSACTION_INHIBITOR",
-			"NFC_TRANSACTION",
-			"block",
-		)
-		if err == nil {
-			r.suspendInhibitor = inhibitor
-			r.logger.Debug("Inhibitor acquired")
-			return nil
-		}
-
-		lastErr = err
-		if attempt == 0 {
-			r.logger.Debug(fmt.Sprintf("Failed to acquire suspend inhibitor (attempt %d/%d): %v",
-				attempt+1, attempts, err))
-		} else {
-			r.logger.Warn(fmt.Sprintf("Failed to acquire suspend inhibitor (attempt %d/%d): %v",
-				attempt+1, attempts, err))
-		}
-
-		if attempt < len(inhibitorBackoff) {
-			time.Sleep(inhibitorBackoff[attempt])
-		}
+	if !r.inhibitorFailedAt.IsZero() && time.Since(r.inhibitorFailedAt) < inhibitorRetryCooldown {
+		return false, errInhibitorCooldown
 	}
-
-	return fmt.Errorf("after %d attempts: %w", attempts, lastErr)
+	inhibitor, err := NewSuspendInhibitor(
+		"BATTERY_NFC_TRANSACTION_INHIBITOR",
+		"NFC_TRANSACTION",
+		"block",
+	)
+	if err != nil {
+		r.inhibitorFailedAt = time.Now()
+		return false, err
+	}
+	r.inhibitorFailedAt = time.Time{}
+	r.suspendInhibitor = inhibitor
+	r.logger.Debug("Inhibitor acquired")
+	return true, nil
 }
 
 func (r *BatteryReader) releaseInhibitor() {

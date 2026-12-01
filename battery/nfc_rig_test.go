@@ -1,0 +1,208 @@
+package battery
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"log"
+	"log/slog"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"battery-service/battery/fsm"
+	"github.com/librescoot/pn7150"
+	"github.com/redis/go-redis/v9"
+)
+
+// rigOp is one HAL access seen by rigController: a command write or the start
+// of a status read (address 0x0300).
+type rigOp struct {
+	at    time.Time
+	cmd   fsm.BMSCommand
+	write bool
+}
+
+// rigController is a PN7150 stand-in serving a constant ACTIVE frame. It runs
+// the real reader NFC paths inside a synctest bubble.
+type rigController struct {
+	hal.HAL
+	mu   sync.Mutex
+	ops  []rigOp
+	uid  []byte
+	last uint16
+}
+
+func (c *rigController) Initialize() error         { return nil }
+func (c *rigController) Deinitialize()             {}
+func (c *rigController) FullReinitialize() error   { return nil }
+func (c *rigController) StartDiscovery(uint) error { return nil }
+func (c *rigController) StopDiscovery() error      { return nil }
+func (c *rigController) SelectTag(uint) error      { return nil }
+
+func (c *rigController) PollDiscovery() (hal.DiscoveryResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return hal.DiscoveryResult{Kind: hal.DiscoveryTags, Tags: []hal.Tag{{ID: c.uid}}}, nil
+}
+
+func (c *rigController) setUID(uid []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.uid = uid
+}
+
+func (c *rigController) ReadBinary(address uint16) ([]byte, error) {
+	c.mu.Lock()
+	// Verified reads repeat each block; record one op per status frame.
+	if address == 0x0300 && c.last != 0x0300 {
+		c.ops = append(c.ops, rigOp{at: time.Now()})
+	}
+	c.last = address
+	c.mu.Unlock()
+	data := make([]byte, 16)
+	switch address {
+	case 0x0300:
+		binary.LittleEndian.PutUint16(data, 50000)
+		data[4], data[5] = 2, 28
+		binary.LittleEndian.PutUint16(data[6:], 16000)
+		binary.LittleEndian.PutUint16(data[8:], 33000)
+		data[12], data[13] = 20, 20
+	case 0x0310:
+		binary.LittleEndian.PutUint32(data, uint32(BMSStateActive))
+		copy(data[4:], "T-UNU2220509")
+	case 0x0320:
+		copy(data, "0007")
+		data[14], data[15] = 20, 20
+	}
+	return data, nil
+}
+
+func (c *rigController) WriteBinary(_ uint16, data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ops = append(c.ops, rigOp{at: time.Now(), cmd: fsm.BMSCommand(binary.LittleEndian.Uint32(data)), write: true})
+	c.last = 0
+	return nil
+}
+
+func (c *rigController) snapshot() []rigOp {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]rigOp(nil), c.ops...)
+}
+
+// rigDialer stands in for pm-service's inhibitor socket.
+type rigDialer struct {
+	mu       sync.Mutex
+	attempts int
+	opens    int
+	closes   int
+	fail     bool
+	block    chan struct{}
+	dialing  chan struct{}
+}
+
+func (d *rigDialer) dial(string, string, time.Duration) (net.Conn, error) {
+	d.mu.Lock()
+	d.attempts++
+	block, dialing, fail := d.block, d.dialing, d.fail
+	d.mu.Unlock()
+	if dialing != nil {
+		close(dialing)
+	}
+	if block != nil {
+		<-block
+	}
+	if fail {
+		return nil, errors.New("connection refused")
+	}
+	client, server := net.Pipe()
+	go func() {
+		_, _ = server.Write([]byte{0})
+		_, _ = io.Copy(io.Discard, server)
+		_ = server.Close()
+	}()
+	d.mu.Lock()
+	d.opens++
+	d.mu.Unlock()
+	return &rigConn{Conn: client, d: d}, nil
+}
+
+func (d *rigDialer) counts() (attempts, opens, closes int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.attempts, d.opens, d.closes
+}
+
+type rigConn struct {
+	net.Conn
+	d    *rigDialer
+	once sync.Once
+}
+
+func (c *rigConn) Close() error {
+	c.once.Do(func() {
+		c.d.mu.Lock()
+		c.d.closes++
+		c.d.mu.Unlock()
+	})
+	return c.Conn.Close()
+}
+
+func useRigDialer(t *testing.T) *rigDialer {
+	t.Helper()
+	d := &rigDialer{}
+	old := dialInhibitor
+	dialInhibitor = d.dial
+	t.Cleanup(func() { dialInhibitor = old })
+	return d
+}
+
+// newRigReader builds a reader whose FSM drives the real BatteryReader
+// actions against rigController. Call it inside a synctest bubble.
+func newRigReader(t *testing.T) (*BatteryReader, *rigController) {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := redis.NewClient(&redis.Options{Addr: "unused", MaxRetries: -1})
+	client.AddHook(&absenceRedisHook{})
+	config := &ServiceConfig{HeartbeatTimeout: 40 * time.Second, OffUpdateTime: 30 * time.Minute}
+	s := &Service{ctx: context.Background(), redis: client, config: config, logger: logger,
+		stdLogger: log.New(io.Discard, "", 0)}
+	c := &rigController{uid: []byte{1, 2, 3, 4}}
+	r := &BatteryReader{
+		index: 0, role: BatteryRoleActive, enabled: true,
+		service: s, ctx: s.ctx, logger: logger, hal: c,
+		vehicleState: VehicleStateParked, seatboxLockClosed: true, latchedSeatboxLockClosed: true,
+		restartChan:    make(chan struct{}, 1),
+		keepActiveChan: make(chan struct{}, 1),
+	}
+	r.initializeFaultManagement()
+	r.fsm = fsm.New(r, logger)
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := r.fsm.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		r.StopHeartbeatTimer()
+		r.fresh.stopTimer()
+		r.cleanupFaultManagement()
+		r.releaseInhibitor()
+		_ = client.Close()
+	})
+	return r, c
+}
+
+// waitRigState advances virtual time in small steps until the FSM reaches state.
+func waitRigState(t *testing.T, r *BatteryReader, state fsm.State, limit time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if r.fsm.State() == state {
+			return
+		}
+	}
+	t.Fatalf("state = %s, want %s", r.fsm.State(), state)
+}

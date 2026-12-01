@@ -375,6 +375,15 @@ func (r *BatteryReader) WriteOffCommand() error {
 }
 
 func (r *BatteryReader) writeCommand(cmd fsm.BMSCommand, correctiveOff bool) error {
+	// The dial can block for seconds; it must not hold nfcMu meanwhile.
+	owned, err := r.takeInhibitor()
+	if err != nil {
+		r.logInhibitorFailure("Proceeding with NFC write WITHOUT suspend protection", err)
+	}
+	if owned {
+		defer r.releaseInhibitor()
+	}
+
 	r.nfcMu.Lock()
 	defer r.nfcMu.Unlock()
 
@@ -385,10 +394,6 @@ func (r *BatteryReader) writeCommand(cmd fsm.BMSCommand, correctiveOff bool) err
 			return fmt.Errorf("battery %d: tag unavailable for command %s", r.index, cmd)
 		}
 	}
-	if err := r.takeInhibitor(); err != nil {
-		r.logger.Warn(fmt.Sprintf("Proceeding with NFC write WITHOUT suspend protection: %v", err))
-	}
-	defer r.releaseInhibitor()
 
 	cmdBytes := make([]byte, 4)
 	cmdBytes[0] = byte(cmd)

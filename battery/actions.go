@@ -2,6 +2,7 @@ package battery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,9 +10,17 @@ import (
 )
 
 func (r *BatteryReader) TakeInhibitor() {
-	if err := r.takeInhibitor(); err != nil {
-		r.logger.Error(fmt.Sprintf("Failed to acquire suspend inhibitor: %v", err))
+	if _, err := r.takeInhibitor(); err != nil {
+		r.logInhibitorFailure("Failed to acquire suspend inhibitor", err)
 	}
+}
+
+func (r *BatteryReader) logInhibitorFailure(msg string, err error) {
+	if errors.Is(err, errInhibitorCooldown) {
+		r.logger.Debug(fmt.Sprintf("%s: %v", msg, err))
+		return
+	}
+	r.logger.Error(fmt.Sprintf("%s: %v", msg, err))
 }
 
 func (r *BatteryReader) ReleaseInhibitor() {

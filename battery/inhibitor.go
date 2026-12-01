@@ -13,6 +13,9 @@ import (
 // at a mock listener.
 var suspendInhibitorSocket = "/tmp/suspend_inhibitor"
 
+// dialInhibitor is replaced in tests.
+var dialInhibitor = net.DialTimeout
+
 // inhibitorDialTimeout caps the connect + ack wait. pm-service acks
 // immediately on accept; if it is slow or absent we must not block NFC
 // operations indefinitely.
@@ -42,7 +45,7 @@ type SuspendInhibitor struct {
 // drops the inhibitor automatically if this process dies, so a crash mid-write
 // can never wedge power management.
 func NewSuspendInhibitor(name, why, mode string) (*SuspendInhibitor, error) {
-	conn, err := net.DialTimeout("unix", suspendInhibitorSocket, inhibitorDialTimeout)
+	conn, err := dialInhibitor("unix", suspendInhibitorSocket, inhibitorDialTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to suspend inhibitor socket: %w", err)
 	}
