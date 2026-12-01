@@ -52,7 +52,7 @@ func TestOpenSeatboxKeepsSupplyAcrossAutomaticNFCRecovery(t *testing.T) {
 				a.readFailures = 3
 				a.mu.Unlock()
 				for cycle := 0; cycle < 3; cycle++ {
-					r.fsm.SendEvent(fsm.EvHeartbeatTimeout)
+					r.fsm.SendEventPayload(fsm.EvHeartbeatTimeout, r.HeartbeatGeneration())
 					wantCommands := 4 + cycle*2
 					if cycle == 2 {
 						wantCommands += 2

@@ -220,8 +220,11 @@ func (r *BatteryReader) ZeroRetryCounters() {
 	r.data.EmptyOr0Data = 0
 }
 
+// StopHeartbeatTimer also advances the heartbeat generation, so a fire that
+// is already queued no longer matches and the FSM ignores it.
 func (r *BatteryReader) StopHeartbeatTimer() {
 	r.heartbeatRunning = false
+	r.heartbeatGen++
 	if r.heartbeatTimer != nil {
 		r.heartbeatTimer.Stop()
 		r.heartbeatTimer = nil
@@ -229,20 +232,18 @@ func (r *BatteryReader) StopHeartbeatTimer() {
 }
 
 func (r *BatteryReader) StartHeartbeatTimer() {
+	r.StopHeartbeatTimer()
 	r.heartbeatRunning = true
-	interval := r.GetHeartbeatInterval()
-
-	if r.heartbeatTimer != nil {
-		r.heartbeatTimer.Stop()
-	}
-
-	// Timer callback only sends event - state check happens in FSM goroutine
-	// This avoids race conditions between timer goroutine and FSM/event loop
-	r.heartbeatTimer = time.AfterFunc(interval, func() {
+	gen := r.heartbeatGen
+	r.heartbeatTimer = time.AfterFunc(r.GetHeartbeatInterval(), func() {
 		if r.fsm != nil {
-			r.fsm.SendEvent(fsm.EvHeartbeatTimeout)
+			r.fsm.SendEventPayload(fsm.EvHeartbeatTimeout, gen)
 		}
 	})
+}
+
+func (r *BatteryReader) HeartbeatGeneration() uint64 {
+	return r.heartbeatGen
 }
 
 func (r *BatteryReader) ClearHeartbeatTimer() {

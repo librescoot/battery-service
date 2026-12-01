@@ -86,6 +86,9 @@ type BatteryActions interface {
 	ShouldKeepActiveOnSeatboxOpen() bool
 	StartHeartbeatTimer()
 	ClearHeartbeatTimer()
+	// HeartbeatGeneration identifies the running heartbeat timer; its fire
+	// carries the value as payload.
+	HeartbeatGeneration() uint64
 	StopTimerIfBatteryEmpty()
 	IsRoleInactive() bool
 }
@@ -173,6 +176,24 @@ func (sm *StateMachine) SendEvent(id librefsm.EventID) {
 		sm.data.admissionPollPending.Store(true)
 	}
 	sm.machine.Send(librefsm.Event{ID: id})
+}
+
+// SendEventPayload sends an event carrying a payload to the FSM.
+func (sm *StateMachine) SendEventPayload(id librefsm.EventID, payload any) {
+	sm.machine.Send(librefsm.Event{ID: id, Payload: payload})
+}
+
+// currentHeartbeat reports whether a heartbeat timeout came from the running
+// timer. A fire that was already queued when the timer was stopped or
+// restarted carries an older generation.
+func currentHeartbeat(c *librefsm.Context) bool {
+	d := c.Data.(*fsmData)
+	gen, ok := c.Event.Payload.(uint64)
+	if !ok || gen != d.actions.HeartbeatGeneration() {
+		d.log.Debug("ignoring stale heartbeat timeout", "generation", c.Event.Payload)
+		return false
+	}
+	return true
 }
 
 // State returns the current state
@@ -773,7 +794,11 @@ func buildDefinition(data *fsmData) *librefsm.Definition {
 		).
 
 		// HeartbeatActions transitions
-		Transition(StateHeartbeatActions, EvHeartbeatTimeout, StateHeartbeat).
+		// A genuine expiry mid-cycle restarts it so a stuck cycle cannot starve
+		// the pack of commands.
+		Transition(StateHeartbeatActions, EvHeartbeatTimeout, StateHeartbeat,
+			librefsm.WithGuard(currentHeartbeat),
+		).
 
 		// Send Closed transitions
 		Transition(StateSendClosed, EvClosedTimeout, StateSendOnOff).
@@ -796,6 +821,7 @@ func buildDefinition(data *fsmData) *librefsm.Definition {
 		// Transition to StateHeartbeat (not HeartbeatActions) to restart the timer
 		// State check moved here from timer callback to avoid race conditions
 		Transition(StateWaitUpdate, EvHeartbeatTimeout, StateHeartbeat,
+			librefsm.WithGuard(currentHeartbeat),
 			librefsm.WithAction(func(c *librefsm.Context) error {
 				d := c.Data.(*fsmData)
 				if !d.actions.CheckStateCorrect() {

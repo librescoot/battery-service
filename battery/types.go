@@ -378,9 +378,10 @@ type BatteryReader struct {
 	stopChan    chan struct{}
 	restartChan chan struct{} // Preemption mechanism
 
-	// Timer management
+	// Timer management; FSM goroutine only
 	heartbeatTimer   *time.Timer
 	heartbeatRunning bool
+	heartbeatGen     uint64
 
 	// Event channels
 	vehicleStateChan chan VehicleState

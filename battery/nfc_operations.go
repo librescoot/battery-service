@@ -190,16 +190,17 @@ func (r *BatteryReader) noteTagPresent(uid []byte) {
 	r.armConfirmRead()
 }
 
-// armConfirmRead asks the FSM for an early heartbeat, which reads status on its
-// way through. That read is what gets the tag confirmed; without it the next
-// one could be a whole poll interval away. Re-armed after each read that has
-// not confirmed yet, so a slot stays bounded however slowly it polls. Send is
-// non-blocking and drops if the queue is full, so this cannot wedge.
+// armConfirmRead asks the FSM for an early heartbeat cycle, whose status read
+// is what gets the tag confirmed; without it the next read could be a whole
+// poll interval away. Re-armed after each read that has not confirmed yet, so
+// a slot stays bounded however slowly it polls. The request is held until the
+// running cycle reaches wait_update, so it never cuts a command interval short
+// or skips the status read. Send is non-blocking, so this cannot wedge.
 func (r *BatteryReader) armConfirmRead() {
 	r.fresh.stopTimer()
 	r.fresh.timer = time.AfterFunc(tagConfirmRetry, func() {
 		if r.fsm != nil {
-			r.fsm.SendEvent(fsm.EvHeartbeatTimeout)
+			r.fsm.SendEvent(fsm.EvAdmissionPoll)
 		}
 	})
 }

@@ -45,6 +45,7 @@ func (noopActions) StartHeartbeatTimer()                   {}
 func (noopActions) ClearHeartbeatTimer()                   {}
 func (noopActions) StopTimerIfBatteryEmpty()               {}
 func (noopActions) IsRoleInactive() bool                   { return false }
+func (noopActions) HeartbeatGeneration() uint64            { return 0 }
 
 // TestStartIsSynchronous locks in the invariant that fixes bean librescoot-5u06:
 // after StateMachine.Start returns, the machine MUST be in StateInit. Callers

@@ -109,7 +109,7 @@ func TestSeatboxOpeningKeepsDriveHeartbeats(t *testing.T) {
 
 			// A fresh heartbeat and a full presence-check restart must both use
 			// the held latch, rather than re-reading the open sensor as an OFF.
-			r.fsm.SendEvent(fsm.EvHeartbeatTimeout)
+			r.fsm.SendEventPayload(fsm.EvHeartbeatTimeout, r.HeartbeatGeneration())
 			waitDriveLatchState(t, r, fsm.StateSendClosed)
 			waitDriveLatchState(t, r, fsm.StateWaitUpdate)
 			r.handleRestart()

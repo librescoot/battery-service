@@ -52,9 +52,5 @@ func (r *BatteryReader) releaseInhibitor() {
 }
 
 func (r *BatteryReader) clearHeartbeatTimer() {
-	if r.heartbeatTimer != nil {
-		r.heartbeatTimer.Stop()
-		r.heartbeatTimer = nil
-	}
-	r.heartbeatRunning = false
+	r.StopHeartbeatTimer()
 }

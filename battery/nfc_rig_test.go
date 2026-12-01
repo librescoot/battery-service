@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -33,14 +34,21 @@ type rigController struct {
 	ops  []rigOp
 	uid  []byte
 	last uint16
+	// discoveryDelay models a slow RF discovery cycle. It applies to
+	// StartDiscovery only: a sleeper holding nfcMu while another goroutine
+	// waits for it would stall synctest, and the tag_absent poller only polls.
+	discoveryDelay time.Duration
 }
 
-func (c *rigController) Initialize() error         { return nil }
-func (c *rigController) Deinitialize()             {}
-func (c *rigController) FullReinitialize() error   { return nil }
-func (c *rigController) StartDiscovery(uint) error { return nil }
-func (c *rigController) StopDiscovery() error      { return nil }
-func (c *rigController) SelectTag(uint) error      { return nil }
+func (c *rigController) Initialize() error       { return nil }
+func (c *rigController) Deinitialize()           {}
+func (c *rigController) FullReinitialize() error { return nil }
+func (c *rigController) StartDiscovery(uint) error {
+	time.Sleep(c.discoveryDelay)
+	return nil
+}
+func (c *rigController) StopDiscovery() error { return nil }
+func (c *rigController) SelectTag(uint) error { return nil }
 
 func (c *rigController) PollDiscovery() (hal.DiscoveryResult, error) {
 	c.mu.Lock()
@@ -187,6 +195,8 @@ func newRigReader(t *testing.T) (*BatteryReader, *rigController) {
 	}
 	t.Cleanup(func() {
 		cancel()
+		// Let an in-flight simulated discovery finish so the event loop exits.
+		time.Sleep(10 * time.Second)
 		r.StopHeartbeatTimer()
 		r.fresh.stopTimer()
 		r.cleanupFaultManagement()
@@ -205,4 +215,27 @@ func waitRigState(t *testing.T, r *BatteryReader, state fsm.State, limit time.Du
 		}
 	}
 	t.Fatalf("state = %s, want %s", r.fsm.State(), state)
+}
+
+// rigSpacingViolations lists operations less than BMSTimeCmd after the previous
+// write, and SEATBOX_CLOSED following ON without a status read between them.
+func rigSpacingViolations(ops []rigOp) []string {
+	var violations []string
+	var lastWrite time.Time
+	afterOn := false
+	for _, op := range ops {
+		if !lastWrite.IsZero() && op.at.Sub(lastWrite) < BMSTimeCmd {
+			violations = append(violations, fmt.Sprintf("%v %s after previous write", op, op.at.Sub(lastWrite)))
+		}
+		if !op.write {
+			afterOn = false
+			continue
+		}
+		if op.cmd == fsm.BMSCmdSeatboxClosed && afterOn {
+			violations = append(violations, fmt.Sprintf("SEATBOX_CLOSED at %s after ON without status read", op.at))
+		}
+		afterOn = op.cmd == fsm.BMSCmdOn
+		lastWrite = op.at
+	}
+	return violations
 }
