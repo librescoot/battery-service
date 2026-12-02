@@ -1,6 +1,7 @@
 package battery
 
 import (
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"testing"
@@ -257,4 +258,84 @@ func TestZeroReadKeepsLastFrame(t *testing.T) {
 		t.Fatalf("fault 11 events: set=%d cleared=%d, want 1/0", set, cleared)
 	}
 	requireNoFaultEvents(t, h, 33)
+}
+
+// junkController serves the frame a not-yet-awake BMS leaves on its tag:
+// 0 mV, a nonsense current and every sensor at -40 °C.
+type junkController struct {
+	*rigController
+	junk bool
+}
+
+func (c *junkController) ReadBinary(address uint16) ([]byte, error) {
+	data, err := c.rigController.ReadBinary(address)
+	if err != nil || !c.junk {
+		return data, err
+	}
+	data = make([]byte, 16)
+	switch address {
+	case 0x0300:
+		binary.LittleEndian.PutUint16(data[2:], uint16(0x10000-27680))
+		data[12], data[13], data[14] = 0xd8, 0xd8, 100
+	case 0x0310:
+		binary.LittleEndian.PutUint32(data, uint32(BMSStateIdle))
+		copy(data[4:], "T-UNU2220509")
+	case 0x0320:
+		copy(data, "0007")
+		data[14], data[15] = 0xd8, 0xd8
+	}
+	return data, nil
+}
+
+func junkReadRig(t *testing.T) (*BatteryReader, *junkController, *powerFaultHook) {
+	t.Helper()
+	r, c, h := zeroReadRig(t)
+	j := &junkController{rigController: c, junk: true}
+	r.hal = j
+	return r, j, h
+}
+
+func TestZeroVoltageFrameBeforeFirstFrame(t *testing.T) {
+	r, c, h := junkReadRig(t)
+	a := newAdmissionTestPolicy()
+	r.service.admission = a
+	requireRead(t, r)
+	requireRead(t, r)
+	if !a.slots[0].zeroData || a.slots[0].valid || a.slots[0].haveFrame {
+		t.Fatal("admission took the junk frame as data")
+	}
+	requirePublished(t, h, "present", "false")
+	requirePublished(t, h, "state", "unknown")
+	requirePublished(t, h, "current", "0")
+	requirePublished(t, h, "temperature:0", "0")
+	requirePublished(t, h, "temperature-state", "unknown")
+	if !r.emptyTag.Load() || r.sessionFrame || len(h.events) != 0 {
+		t.Fatalf("junk frame: emptyTag=%t sessionFrame=%t fault events %v", r.emptyTag.Load(), r.sessionFrame, h.events)
+	}
+
+	c.junk = false
+	c.setFrame(rigFrame{state: BMSStateIdle, voltage: 41765})
+	requireRead(t, r)
+	requirePublished(t, h, "present", "true")
+	requirePublished(t, h, "voltage", "41765")
+}
+
+func TestZeroVoltageFrameKeepsLastFrame(t *testing.T) {
+	r, c, h := junkReadRig(t)
+	c.junk = false
+	c.setFrame(uvFrame)
+	requireRead(t, r)
+	published, writes := maps.Clone(h.fields), h.writes
+
+	c.junk = true
+	requireRead(t, r)
+	if h.writes != writes || !maps.Equal(h.fields, published) {
+		t.Fatalf("junk frame republished the pack: %d writes, fields %v", h.writes-writes, h.fields)
+	}
+	if d := r.dataSnapshot(); d.Voltage != uvLatchMv || d.Current == -27680 {
+		t.Fatalf("snapshot after junk frame = %+v, want the last frame", d)
+	}
+	if !r.faultActive(BMSFaultCellVoltLowProt) {
+		t.Fatal("undervoltage latch lost across a junk frame")
+	}
 }

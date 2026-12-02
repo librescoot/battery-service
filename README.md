@@ -100,8 +100,9 @@ neither start a second poller nor push the watchdog back, a restart during the
 insertion presence check does not repeat its `INSERTED_IN_SCOOTER` command, and a
 late arrival from the discovery poller does not interrupt a present pack.
 
-A tag whose status blocks read all zero carries no data for that read; it is
-not a fault. The last frame read from the current tag stays published, or, with
+A tag whose status blocks read all zero, or whose frame reports 0 mV pack
+voltage (left by a BMS that has not written the tag yet), carries no data for
+that read; it is not a fault. The last frame read from the current tag stays published, or, with
 none yet, the pack is published not present with state `unknown` and zero
 measurements while the reader keeps tracking it. Fault states, including a
 latched undervoltage, are unchanged.

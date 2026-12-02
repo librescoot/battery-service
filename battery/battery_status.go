@@ -26,7 +26,9 @@ func (r *BatteryReader) parseStatusData(status0, status1, status2 []byte) bool {
 		}
 	}
 
-	if allZero {
+	// A BMS that has not written the tag yet can leave a 0 mV frame with junk
+	// in the other fields. A present pack never reads 0 V.
+	if allZero || len(status0) >= 16 && status0[0] == 0 && status0[1] == 0 {
 		r.markEmptyTag()
 		return false
 	}
