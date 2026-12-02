@@ -178,6 +178,7 @@ func (r *BatteryReader) clearLesserFaultsLocked(referenceFault BMSFault, include
 
 func (r *BatteryReader) sendNotPresent() {
 	r.data = BMSData{}
+	r.hwFaults = hwFaultFrame{}
 	r.sendStatusUpdate()
 	r.logger.Warn("Reported as not present due to critical fault")
 }
@@ -295,21 +296,63 @@ func (r *BatteryReader) reportFault(fault BMSFault, config FaultConfig, present 
 	}
 }
 
-func (r *BatteryReader) parseHardwareFaults(faultCode uint, previousFaultCode uint) {
+// undervoltageReleaseMarginMv is how far the pack voltage must rise above its
+// value when an undervoltage fault was raised before the fault may clear.
+const undervoltageReleaseMarginMv = 1000
+
+// hwFaultFrame is the BMS fault data of a frame that carries it.
+type hwFaultFrame struct {
+	code      uint
+	serial    string
+	voltageMv uint
+}
+
+func latchesUndervoltage(fault BMSFault) bool {
+	return fault == BMSFaultPackVoltLowProt || fault == BMSFaultCellVoltLowProt
+}
+
+// parseHardwareFaults applies the BMS fault bits of cur, set or cleared by change
+// against prev, except the undervoltage faults, which latch. Caller holds nfcMu.
+func (r *BatteryReader) parseHardwareFaults(cur, prev hwFaultFrame) {
+	r.faultMu.Lock()
+	defer r.faultMu.Unlock()
+	newPack := cur.serial != prev.serial
 	for bit := 0; bit < 16; bit++ {
 		fault := BMSFault(bit + 1)
-		present := (faultCode & (1 << bit)) != 0
-		wasPresent := (previousFaultCode & (1 << bit)) != 0
+		present := (cur.code & (1 << bit)) != 0
+		wasPresent := (prev.code & (1 << bit)) != 0
 
-		// Only process faults that changed state
-		if present != wasPresent {
-			r.setFault(fault, present)
+		if latchesUndervoltage(fault) {
+			r.updateUndervoltageLatchLocked(fault, present, cur.voltageMv, newPack)
+		} else if present != wasPresent {
+			r.setFaultLocked(fault, present)
 		}
 	}
 }
 
+// updateUndervoltageLatchLocked keeps an undervoltage fault raised until the
+// BMS drops the bit and the pack has recovered by undervoltageReleaseMarginMv
+// over its voltage when the fault was raised. A different pack starts afresh.
+func (r *BatteryReader) updateUndervoltageLatchLocked(fault BMSFault, present bool, voltageMv uint, newPack bool) {
+	state := r.faultStates[fault]
+	switch {
+	case present:
+		if !state.Present || newPack {
+			state.LatchMv = voltageMv
+		}
+		r.setFaultLocked(fault, true)
+	case state.Present && (newPack || voltageMv >= state.LatchMv+undervoltageReleaseMarginMv):
+		r.setFaultLocked(fault, false)
+	}
+}
+
 func (r *BatteryReader) updateFaultsFromBatteryData() {
-	r.parseHardwareFaults(r.data.FaultCode, r.previousData.FaultCode)
+	// An asleep BMS reports no fault bits whatever its condition.
+	if r.data.State != BMSStateAsleep {
+		prev := r.hwFaults
+		r.hwFaults = hwFaultFrame{code: r.data.FaultCode, serial: r.data.SerialNumber, voltageMv: r.data.Voltage}
+		r.parseHardwareFaults(r.hwFaults, prev)
+	}
 
 	// Check for changes in zero data state
 	wasZeroData := r.previousData.EmptyOr0Data > 0

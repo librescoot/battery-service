@@ -391,6 +391,7 @@ type BatteryReader struct {
 	fsmCancel      context.CancelFunc
 	data           BMSData
 	previousData   BMSData
+	hwFaults       hwFaultFrame // last frame that carried BMS fault data
 	previousFields map[string]any
 	powerSample    BMSData // last valid acquisition since tag change or successful OFF
 	// snapshot is r.data as last published under nfcMu, for FSM-loop decisions
@@ -465,4 +466,5 @@ type FaultState struct {
 	SetTimer         *time.Timer
 	ResetTimer       *time.Timer
 	PublishedToRedis bool
+	LatchMv          uint // pack voltage when a latching fault was raised
 }
