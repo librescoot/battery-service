@@ -19,6 +19,10 @@ const (
 	admissionStillTime  = 5 * time.Second
 	admissionMaxCurrent = 1000 // mA
 	admissionOnSettle   = 10 * time.Second
+	// emptyTagRestGrace keeps an empty tag on the active heartbeat before it
+	// counts as known bad. A discharged BMS wakes on command cycles and only
+	// then writes its tag.
+	emptyTagRestGrace = 5 * time.Minute
 )
 
 type admissionSample struct {
@@ -43,6 +47,8 @@ type admissionSlot struct {
 	valid         bool
 	// zeroData records that the latest status read decoded an empty tag.
 	zeroData bool
+	// emptySince is when the tag started reading empty.
+	emptySince time.Time
 	// undervoltage records the reader's latched undervoltage fault, which
 	// outlasts asleep frames that carry no fault bits.
 	undervoltage bool
@@ -205,10 +211,14 @@ func (a *packAdmission) failAcquisition(index int, id uint64, sample acquisition
 	s.history = nil
 }
 
-func (a *packAdmission) setZeroData(index int, zero bool) {
+func (a *packAdmission) setZeroData(index int, zero bool, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.slots[index].zeroData = zero
+	s := &a.slots[index]
+	if zero && !s.zeroData {
+		s.emptySince = now
+	}
+	s.zeroData = zero
 }
 
 func (a *packAdmission) setUndervoltage(index int, latched bool) {
@@ -220,24 +230,24 @@ func (a *packAdmission) setUndervoltage(index int, latched bool) {
 // knownBadInactive reports a known-bad pack reading inactive with no power
 // command outstanding. Admission refuses it, so it is not expected ACTIVE even
 // before a frame change has confirmed its tag.
-func (a *packAdmission) knownBadInactive(index int, state BMSState) bool {
+func (a *packAdmission) knownBadInactive(index int, state BMSState, now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return (state == BMSStateIdle || state == BMSStateAsleep) && a.slots[index].resting()
+	return (state == BMSStateIdle || state == BMSStateAsleep) && a.slots[index].resting(now)
 }
 
-func (a *packAdmission) resting(index int) bool {
+func (a *packAdmission) resting(index int, now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.restingLocked(index)
+	return a.restingLocked(index, now)
 }
 
 // restingLocked applies only while the peer supplies. A sole known-bad pack
 // keeps the active heartbeat and admission rounds so it is admitted as soon as
 // its fault clears; the AUX battery depends on it.
-func (a *packAdmission) restingLocked(index int) bool {
+func (a *packAdmission) restingLocked(index int, now time.Time) bool {
 	peer := &a.slots[1-index]
-	return (peer.held || peer.active) && a.slots[index].resting()
+	return (peer.held || peer.active) && a.slots[index].resting(now)
 }
 
 func (a *packAdmission) observeAbsent(index int, now time.Time) {
@@ -354,14 +364,15 @@ func (s *admissionSlot) emptyOrFaulted() bool {
 }
 
 // resting reports a known-bad pack that cannot be supplying power: an empty tag
-// not powered in this tag session, or, with no ON or OFF outstanding, a latched
-// undervoltage fault or a frame requestOn refuses as empty or faulted.
-func (s *admissionSlot) resting() bool {
+// not powered in this tag session and empty for emptyTagRestGrace, or, with no
+// ON or OFF outstanding, a latched undervoltage fault or a frame requestOn
+// refuses as empty or faulted.
+func (s *admissionSlot) resting(now time.Time) bool {
 	if s.held || s.offPending || s.active {
 		return false
 	}
 	if s.zeroData {
-		return !s.tagPowered
+		return !s.tagPowered && now.Sub(s.emptySince) >= emptyTagRestGrace
 	}
 	return s.undervoltage || (s.haveFrame && s.emptyOrFaulted())
 }
@@ -566,7 +577,7 @@ func (a *packAdmission) decisionOpenLocked(now time.Time) bool {
 		return true
 	}
 	for i, s := range a.slots {
-		if s.offPending || (s.eligible && !s.absent && !s.zeroData && s.requiresAdmission && !a.restingLocked(i)) {
+		if s.offPending || (s.eligible && !s.absent && !s.zeroData && s.requiresAdmission && !a.restingLocked(i, now)) {
 			return true
 		}
 	}
@@ -593,7 +604,7 @@ func (a *packAdmission) candidateWantsRoundLocked(now time.Time) bool {
 func (a *packAdmission) candidateStateLocked(now time.Time) (wants, needsStill bool) {
 	for i := range a.slots {
 		c, peer := &a.slots[i], &a.slots[1-i]
-		if !c.eligible || c.absent || c.zeroData || c.held || c.offPending || c.active || a.sampling.stopped || a.restingLocked(i) {
+		if !c.eligible || c.absent || c.zeroData || c.held || c.offPending || c.active || a.sampling.stopped || a.restingLocked(i, now) {
 			continue
 		}
 		if !c.valid || !c.haveFrame {

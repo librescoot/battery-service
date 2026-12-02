@@ -175,7 +175,7 @@ func (r *BatteryReader) CheckStateCorrect() bool {
 	}
 	state := r.dataSnapshot().State
 	if r.enabled.Load() && !r.isBatteryEmpty() {
-		if a := r.packAdmission(); a != nil && (a.waiting(r.index, state) || a.knownBadInactive(r.index, state)) {
+		if a := r.packAdmission(); a != nil && (a.waiting(r.index, state) || a.knownBadInactive(r.index, state, time.Now())) {
 			return true
 		}
 		if state != BMSStateActive {
@@ -323,7 +323,7 @@ func (r *BatteryReader) GetHeartbeatInterval() time.Duration {
 // the BMS is left to sleep.
 func (r *BatteryReader) restingPack() bool {
 	a := r.packAdmission()
-	return a != nil && r.dataSnapshot().State != BMSStateActive && a.resting(r.index)
+	return a != nil && r.dataSnapshot().State != BMSStateActive && a.resting(r.index, time.Now())
 }
 
 func (r *BatteryReader) updateLastCmdTime() {

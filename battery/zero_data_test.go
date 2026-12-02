@@ -76,7 +76,7 @@ func emptyPeerPolicy(t *testing.T, powerSlot0 func(a *packAdmission, now time.Ti
 			t.Fatal("setup must leave only the tag session's power history")
 		}
 	}
-	a.setZeroData(0, true)
+	a.setZeroData(0, true, admissionTestTime.Add(-time.Hour))
 	a.failAcquisition(0, 0, acquisition{})
 	a.tag(1, []byte{2})
 	observeWritten(a, 1, admissionFrame(57116, BMSStateIdle), admissionTestTime)
@@ -118,7 +118,7 @@ func TestEmptyPeerRecoveryRestoresPairingRules(t *testing.T) {
 	a.observe(1, admissionFrame(57110, BMSStateActive), running)
 
 	later := running.Add(time.Second)
-	a.setZeroData(0, false)
+	a.setZeroData(0, false, later)
 	a.observe(0, admissionFrame(41680, BMSStateIdle), later)
 	if ok, why := a.requestOn(0, later, DefaultMaxVoltageDeltaMV); ok || why == "waiting for fresh pack data" {
 		t.Fatalf("recovered pack admission = %t (%s), want a pairing refusal", ok, why)
@@ -140,7 +140,7 @@ func TestEmptyPeerRoundsStopOnceSupplyRuns(t *testing.T) {
 	}
 
 	later := running.Add(time.Minute)
-	a.setZeroData(0, false)
+	a.setZeroData(0, false, later)
 	a.observe(0, admissionFrame(56900, BMSStateIdle), later)
 	requireBeginRound(t, a, later.Add(time.Second), true)
 }

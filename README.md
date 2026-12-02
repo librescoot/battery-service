@@ -120,7 +120,9 @@ known-bad pack keeps the active heartbeat and its admission rounds, so it is
 admitted as soon as its fault clears and the AUX battery charges again. Known
 bad means a latched undervoltage fault (10 or 11), a last complete frame that
 admission refuses as empty or faulted (any BMS fault bit, or low-SOC flag with
-zero charge), or an empty tag. Not supplying means the last frame is not `active` and no
+zero charge), or a tag that has read empty for 5 minutes. Within those 5
+minutes an empty tag keeps the active heartbeat, since command cycles are what
+wake a discharged BMS into writing its tag. Not supplying means the last frame is not `active` and no
 ON or OFF command is outstanding; an empty tag additionally must not have
 reported `active` or received ON since it arrived. Each slow cycle runs the
 normal command sequence; admission still defers ON, so the only write is

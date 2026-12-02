@@ -341,7 +341,7 @@ func (r *BatteryReader) readStatusLocked() (bool, bool) {
 	artifacts := r.sensors01Artifacts
 	parsed := r.parseStatusData(status0, status1, status2)
 	if a := r.packAdmission(); a != nil {
-		a.setZeroData(r.index, !parsed)
+		a.setZeroData(r.index, !parsed, time.Now())
 		a.setUndervoltage(r.index, r.faultActive(BMSFaultPackVoltLowProt) || r.faultActive(BMSFaultCellVoltLowProt))
 	}
 	if !parsed {

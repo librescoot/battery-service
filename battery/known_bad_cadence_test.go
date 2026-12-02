@@ -148,15 +148,44 @@ func TestUndervoltagePackRestsAtSlowCadence(t *testing.T) {
 	})
 }
 
-func TestEmptyTagRestsAtSlowCadence(t *testing.T) {
+// An empty tag beside a supply keeps the active heartbeat for
+// emptyTagRestGrace, since the command cycles are what wake a discharged BMS,
+// and rests only after that.
+func TestEmptyTagRestsAfterGrace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rig := newKnownBadRig(t, uvFrame)
 		rig.badC.setZero(true)
+		start := time.Now()
 		rig.start(t)
 		if !rig.bad.emptyTag.Load() {
 			t.Fatal("empty tag not recorded")
 		}
+		n := len(rig.badC.snapshot())
+		time.Sleep(emptyTagRestGrace - time.Since(start) - time.Minute)
+		synctest.Wait()
+		if reads, _ := opsSince(rig.badC, n); reads < 3 {
+			t.Fatalf("%d reads within the grace period, want the active heartbeat", reads)
+		}
+		time.Sleep(2 * time.Minute)
 		assertSlowCadence(t, rig)
+	})
+}
+
+func TestValidFrameWithinGraceEndsEmptyTag(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newKnownBadRig(t, uvFrame)
+		rig.badC.setZero(true)
+		rig.start(t)
+		rig.badC.setFrame(rigFrame{state: BMSStateIdle, voltage: 45000})
+		rig.badC.setZero(false)
+		waitNextRead(t, rig.badC, rig.s.config.HeartbeatTimeout+time.Second)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if rig.bad.emptyTag.Load() {
+			t.Fatal("valid frame did not end the empty tag")
+		}
+		time.Sleep(emptyTagRestGrace)
+		assertNormalCadence(t, rig)
 	})
 }
 
