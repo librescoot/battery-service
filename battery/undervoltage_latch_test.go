@@ -71,8 +71,8 @@ func TestUndervoltageLatchRelease(t *testing.T) {
 		{"cell, jitter", BMSFaultCellVoltLowProt, uvBit, uvLatchMv + 10, true},
 		{"cell, just below margin", BMSFaultCellVoltLowProt, uvBit, uvLatchMv + undervoltageReleaseMarginMv - 1, true},
 		{"cell, at margin", BMSFaultCellVoltLowProt, uvBit, uvLatchMv + undervoltageReleaseMarginMv, false},
-		{"pack, below margin", BMSFaultPackVoltLowProt, packUVBit, uvLatchMv + 500, true},
-		{"pack, above margin", BMSFaultPackVoltLowProt, packUVBit, uvLatchMv + 2000, false},
+		{"pack, below margin", BMSFaultPackVoltLowProt, packUVBit, uvLatchMv + undervoltageReleaseMarginMv/2, true},
+		{"pack, above margin", BMSFaultPackVoltLowProt, packUVBit, uvLatchMv + 2*undervoltageReleaseMarginMv, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -94,12 +94,12 @@ func TestUndervoltageLatchRelease(t *testing.T) {
 func TestUndervoltageLatchHoldsAcrossBitlessFrames(t *testing.T) {
 	r, _ := newUVTestReader(t)
 	readFrame(r, BMSStateIdle, uvBit, uvLatchMv, uvSerial)
-	readFrame(r, BMSStateIdle, 0, uvLatchMv+300, uvSerial)
-	readFrame(r, BMSStateAsleep, 0, uvLatchMv+1500, uvSerial)
+	readFrame(r, BMSStateIdle, 0, uvLatchMv+undervoltageReleaseMarginMv/2, uvSerial)
+	readFrame(r, BMSStateAsleep, 0, uvLatchMv+2*undervoltageReleaseMarginMv, uvSerial)
 	if !r.faultStates[BMSFaultCellVoltLowProt].Present {
 		t.Fatal("asleep frame released the latch")
 	}
-	readFrame(r, BMSStateActive, 0, uvLatchMv+1500, uvSerial)
+	readFrame(r, BMSStateActive, 0, uvLatchMv+2*undervoltageReleaseMarginMv, uvSerial)
 	if r.faultStates[BMSFaultCellVoltLowProt].Present {
 		t.Fatal("recovered awake frame did not release the latch")
 	}

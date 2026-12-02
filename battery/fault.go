@@ -298,7 +298,7 @@ func (r *BatteryReader) reportFault(fault BMSFault, config FaultConfig, present 
 
 // undervoltageReleaseMarginMv is how far the pack voltage must rise above its
 // value when an undervoltage fault was raised before the fault may clear.
-const undervoltageReleaseMarginMv = 1000
+const undervoltageReleaseMarginMv = 250
 
 // hwFaultFrame is the BMS fault data of a frame that carries it.
 type hwFaultFrame struct {

@@ -39,7 +39,7 @@ BMS hardware faults 1-16 follow the pack's `fault-code` bits. Frames read while
 the BMS is `asleep` report no fault bits and neither raise nor clear them; changes
 are judged against the last frame read while awake. Undervoltage faults 10 and 11
 latch: once raised, they clear only when an awake frame lacks the bit and the pack
-voltage is at least 1000 mV above its value when the fault was raised. Departure
+voltage is at least 250 mV above its value when the fault was raised. Departure
 or a pack with a different serial number resets the latch.
 
 Software fault **B36**, "Battery switched off unexpectedly", records a complete,
