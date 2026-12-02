@@ -119,7 +119,10 @@ zero charge), or an empty tag (fault 33). Not supplying means the last frame is 
 ON or OFF command is outstanding; an empty tag additionally must not have
 reported `active` or received ON since it arrived. Each slow cycle runs the
 normal command sequence; admission still defers ON, so the only write is
-`SEATBOX_CLOSED`.
+`SEATBOX_CLOSED`. Whether or not the other pack supplies, a known-bad pack
+reading idle or asleep with no power command outstanding is not expected to be
+`active`: the cycle skips the state-correction retry (`INSERTED_IN_SCOOTER`),
+also before a frame change has confirmed its tag.
 
 The interval is chosen when a cycle starts and re-timed from that start once its
 status read changes the classification, so the first read showing a known-bad

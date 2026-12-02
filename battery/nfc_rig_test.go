@@ -75,12 +75,14 @@ func (c *rigController) setZero(zero bool) {
 }
 
 // rigFrame is a pack frame whose current moves on every read, as a pack writing
-// its tag does. The next cold01 frames put sensors 0 and 1 on -40 °C.
+// its tag does, unless still is set. The next cold01 frames put sensors 0 and 1
+// on -40 °C.
 type rigFrame struct {
 	state     BMSState
 	faultCode uint16
 	voltage   uint16
 	cold01    int
+	still     bool
 }
 
 func (c *rigController) setFrame(f rigFrame) {
@@ -145,7 +147,9 @@ func rigFrameBlock(address uint16, f rigFrame, n int) []byte {
 	switch address {
 	case 0x0300:
 		binary.LittleEndian.PutUint16(data, f.voltage)
-		binary.LittleEndian.PutUint16(data[2:], uint16(int16(-1-n%7)))
+		if !f.still {
+			binary.LittleEndian.PutUint16(data[2:], uint16(int16(-1-n%7)))
+		}
 		data[4], data[5] = 2, 28
 		binary.LittleEndian.PutUint16(data[6:], 16000)
 		binary.LittleEndian.PutUint16(data[8:], 33000)

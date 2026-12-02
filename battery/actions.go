@@ -175,7 +175,7 @@ func (r *BatteryReader) CheckStateCorrect() bool {
 	}
 	state := r.dataSnapshot().State
 	if r.enabled.Load() && !r.isBatteryEmpty() {
-		if a := r.packAdmission(); a != nil && a.waiting(r.index, state) {
+		if a := r.packAdmission(); a != nil && (a.waiting(r.index, state) || a.knownBadInactive(r.index, state)) {
 			return true
 		}
 		if state != BMSStateActive {

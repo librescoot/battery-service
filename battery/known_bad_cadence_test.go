@@ -421,3 +421,56 @@ func TestSensorArtifactRoundDemand(t *testing.T) {
 		})
 	}
 }
+
+// An idle pack with a latched undervoltage fault whose tag serves the same frame
+// on every read, next to a supplying pack. Without a frame change admission has
+// no write evidence for it, which must not turn into a state-correction loop.
+func TestStillUndervoltagePackBesideSupplyDoesNotLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := uvFrame
+		frame.still = true
+		rig := newKnownBadRig(t, frame)
+		start := time.Now()
+		rig.start(t)
+		time.Sleep(6*time.Minute - time.Since(start))
+		synctest.Wait()
+
+		reads, writes := opsSince(rig.badC, 0)
+		inserted := 0
+		for _, cmd := range writes {
+			if cmd == fsm.BMSCmdInsertedInScooter {
+				inserted++
+			}
+		}
+		t.Logf("6 minutes: %d reads, writes %v", reads, writes)
+		if inserted != 0 || reads > 6 {
+			t.Fatalf("6 minutes: %d reads, %d INSERTED_IN_SCOOTER writes, want at most 6 and 0", reads, inserted)
+		}
+		if state := rig.bad.fsm.State(); state != fsm.StateWaitUpdate {
+			t.Fatalf("state = %s, want wait_update", state)
+		}
+		if got := rig.bad.heartbeatInterval; got != rig.s.config.OffUpdateTime {
+			t.Fatalf("armed heartbeat interval = %s, want %s", got, rig.s.config.OffUpdateTime)
+		}
+	})
+}
+
+// The same pack alone keeps the active heartbeat, also without a correction loop.
+func TestStillUndervoltageSolePackDoesNotLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame := uvFrame
+		frame.still = true
+		s, r, c := startSolePackRig(t, frame)
+		time.Sleep(4 * time.Minute)
+		synctest.Wait()
+		_, writes := opsSince(c, 0)
+		for _, cmd := range writes {
+			if cmd == fsm.BMSCmdInsertedInScooter {
+				t.Fatalf("INSERTED_IN_SCOOTER written: writes %v", writes)
+			}
+		}
+		if got := r.heartbeatInterval; got != s.config.HeartbeatTimeout {
+			t.Fatalf("armed heartbeat interval = %s, want %s", got, s.config.HeartbeatTimeout)
+		}
+	})
+}

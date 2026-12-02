@@ -217,6 +217,15 @@ func (a *packAdmission) setUndervoltage(index int, latched bool) {
 	a.slots[index].undervoltage = latched
 }
 
+// knownBadInactive reports a known-bad pack reading inactive with no power
+// command outstanding. Admission refuses it, so it is not expected ACTIVE even
+// before a frame change has confirmed its tag.
+func (a *packAdmission) knownBadInactive(index int, state BMSState) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return (state == BMSStateIdle || state == BMSStateAsleep) && a.slots[index].resting()
+}
+
 func (a *packAdmission) resting(index int) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
