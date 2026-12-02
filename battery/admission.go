@@ -41,7 +41,9 @@ type admissionSlot struct {
 	haveFrame     bool
 	written       time.Time
 	valid         bool
-	history       []admissionSample
+	// zeroData records that the latest status read decoded an empty tag.
+	zeroData bool
+	history  []admissionSample
 
 	// A command reservation counts as a possible live supply even if its
 	// write fails. Only positive OFF evidence may release it; a read error
@@ -168,6 +170,7 @@ func (a *packAdmission) tag(index int, uid []byte) {
 	} else {
 		s.valid = false
 		s.haveFrame = false
+		s.zeroData = false
 		s.written = time.Time{}
 		s.history = nil
 		if nonDrivingVehicle(a.vehicle) {
@@ -194,11 +197,17 @@ func (a *packAdmission) failAcquisition(index int, id uint64, sample acquisition
 	s.history = nil
 }
 
+func (a *packAdmission) setZeroData(index int, zero bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.slots[index].zeroData = zero
+}
+
 func (a *packAdmission) observeAbsent(index int, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := &a.slots[index]
-	s.valid, s.haveFrame = false, false
+	s.valid, s.haveFrame, s.zeroData = false, false, false
 	s.written = time.Time{}
 	s.observedRound = 0
 	s.history = nil
@@ -559,6 +568,13 @@ func (a *packAdmission) candidateStateLocked(now time.Time) (wants, needsStill b
 func (a *packAdmission) needsPollLocked(now time.Time) bool {
 	if !a.coordinated {
 		return false
+	}
+	// No round can pair or admit while a tracked pack reads empty, and every
+	// round would drive both readers through a command cycle.
+	for _, s := range a.slots {
+		if s.monitored && s.zeroData && (s.powerTracked || s.held || s.offPending) {
+			return false
+		}
 	}
 	if a.sampling.enabled {
 		return a.slots[0].monitored && a.slots[1].monitored && (a.slots[0].eligible || a.slots[1].eligible) &&

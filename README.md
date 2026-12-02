@@ -103,7 +103,9 @@ late arrival from the discovery poller does not interrupt a present pack.
 A tag whose status blocks read all zero raises critical fault 33 and publishes
 the pack as not present. Its heartbeat keeps the normal interval: with no BMS
 state to compare, the cycle skips the state-correction retry and waits for the
-next heartbeat.
+next heartbeat. While such a pack is eligible or has been seen ACTIVE, no
+admission round runs, since none could pair or admit the other pack without its
+data. Rounds resume after the first read that decodes data.
 
 NFC transactions hold pm-service's suspend inhibitor. A heartbeat cycle holds one
 connection from its first command until it waits for the next heartbeat; a write

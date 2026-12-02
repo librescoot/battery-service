@@ -51,3 +51,45 @@ func TestZeroDataPackKeepsHeartbeatCadence(t *testing.T) {
 		}
 	})
 }
+
+// No paired round can complete while a tracked pack reads empty, so the poller
+// must stop prompting both readers until its tag carries data again.
+func TestZeroDataPackStopsAdmissionRounds(t *testing.T) {
+	a := newAdmissionTestPolicy()
+	a.sampling.enabled = true
+	a.conservative = true
+	a.setVehicleAt(VehicleStateStandby, admissionTestTime.Add(-time.Hour))
+	for i, mv := range []uint{41676, 57116} {
+		a.tag(i, []byte{byte(i + 1)})
+		observeWritten(a, i, admissionFrame(mv, BMSStateIdle), admissionTestTime)
+	}
+	now := admissionTestTime.Add(time.Second)
+	requireBeginRound(t, a, now, true)
+
+	a.setZeroData(0, true)
+	a.failAcquisition(0, 0, acquisition{})
+	for i := 1; i <= 20; i++ {
+		requireBeginRound(t, a, now.Add(time.Duration(i)*admissionPollInterval), false)
+	}
+
+	later := now.Add(time.Minute)
+	a.setZeroData(0, false)
+	a.observe(0, admissionFrame(41680, BMSStateIdle), later)
+	requireBeginRound(t, a, later.Add(time.Second), true)
+}
+
+func TestStatusReadReportsZeroDataToAdmission(t *testing.T) {
+	r, c := buildRigReader(t)
+	a := newAdmissionTestPolicy()
+	r.service.admission = a
+	for _, zero := range []bool{true, false} {
+		c.setZero(zero)
+		r.tagsDiscovered = true
+		if !r.readStatus() {
+			t.Fatal("status read failed")
+		}
+		if a.slots[0].zeroData != zero {
+			t.Fatalf("zeroData = %t after a read with zero=%t", a.slots[0].zeroData, zero)
+		}
+	}
+}

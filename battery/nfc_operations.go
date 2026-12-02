@@ -338,7 +338,11 @@ func (r *BatteryReader) readStatusLocked() (bool, bool) {
 	r.lastSuccessfulComm = time.Now()
 
 	artifacts := r.sensors01Artifacts
-	if !r.parseStatusData(status0, status1, status2) {
+	parsed := r.parseStatusData(status0, status1, status2)
+	if a := r.packAdmission(); a != nil {
+		a.setZeroData(r.index, !parsed)
+	}
+	if !parsed {
 		// Empty/zero data: parseStatusData already fired fault 33 and
 		// called sendNotPresent(). Don't log zeroed r.data as status,
 		// don't re-clear the fault, don't re-publish.
