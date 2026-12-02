@@ -36,6 +36,10 @@ type rigController struct {
 	last uint16
 	// zero serves all-zero status blocks, as read from an empty tag.
 	zero bool
+	// frame replaces the constant ACTIVE frame when set.
+	frame    *rigFrame
+	frames   int
+	artifact bool
 	// discoveryDelay models a slow RF discovery cycle. It applies to
 	// StartDiscovery only: a sleeper holding nfcMu while another goroutine
 	// waits for it would stall synctest, and the tag_absent poller only polls.
@@ -70,18 +74,54 @@ func (c *rigController) setZero(zero bool) {
 	c.zero = zero
 }
 
+// rigFrame is a pack frame whose current moves on every read, as a pack writing
+// its tag does. The next cold01 frames put sensors 0 and 1 on -40 °C.
+type rigFrame struct {
+	state     BMSState
+	faultCode uint16
+	voltage   uint16
+	cold01    int
+}
+
+func (c *rigController) setFrame(f rigFrame) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.frame = &f
+}
+
 func (c *rigController) ReadBinary(address uint16) ([]byte, error) {
 	c.mu.Lock()
 	// Verified reads repeat each block; record one op per status frame.
-	if address == 0x0300 && c.last != 0x0300 {
+	newFrame := address == 0x0300 && c.last != 0x0300
+	if newFrame {
 		c.ops = append(c.ops, rigOp{at: time.Now()})
 	}
 	c.last = address
 	zero := c.zero
+	var frame rigFrame
+	custom := c.frame != nil
+	if custom {
+		if newFrame {
+			c.frames++
+			c.artifact = c.frame.cold01 > 0
+			if c.artifact {
+				c.frame.cold01--
+			}
+		}
+		frame = *c.frame
+		frame.cold01 = 0
+		if c.artifact {
+			frame.cold01 = 1
+		}
+	}
+	frames := c.frames
 	c.mu.Unlock()
 	data := make([]byte, 16)
 	if zero {
 		return data, nil
+	}
+	if custom {
+		return rigFrameBlock(address, frame, frames), nil
 	}
 	switch address {
 	case 0x0300:
@@ -98,6 +138,31 @@ func (c *rigController) ReadBinary(address uint16) ([]byte, error) {
 		data[14], data[15] = 20, 20
 	}
 	return data, nil
+}
+
+func rigFrameBlock(address uint16, f rigFrame, n int) []byte {
+	data := make([]byte, 16)
+	switch address {
+	case 0x0300:
+		binary.LittleEndian.PutUint16(data, f.voltage)
+		binary.LittleEndian.PutUint16(data[2:], uint16(int16(-1-n%7)))
+		data[4], data[5] = 2, 28
+		binary.LittleEndian.PutUint16(data[6:], 16000)
+		binary.LittleEndian.PutUint16(data[8:], 33000)
+		binary.LittleEndian.PutUint16(data[10:], f.faultCode)
+		data[12], data[13] = 20, 20
+		if f.cold01 > 0 {
+			data[12], data[13] = byte(0x100+sensors01ExtremeCold), byte(0x100+sensors01ExtremeCold)
+		}
+		data[14] = 100
+	case 0x0310:
+		binary.LittleEndian.PutUint32(data, uint32(f.state))
+		copy(data[4:], "T-UNU2220509")
+	case 0x0320:
+		copy(data, "0007")
+		data[14], data[15] = 20, 20
+	}
+	return data
 }
 
 func (c *rigController) WriteBinary(_ uint16, data []byte) error {
@@ -185,18 +250,30 @@ func useRigDialer(t *testing.T) *rigDialer {
 // and Redis answering the vehicle hash; its FSM is not started.
 func buildRigReader(t *testing.T) (*BatteryReader, *rigController) {
 	t.Helper()
+	return addRigReader(t, newRigService(t), 0)
+}
+
+func newRigService(t *testing.T) *Service {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	client := redis.NewClient(&redis.Options{Addr: "unused", MaxRetries: -1})
 	client.AddHook(&admissionRedisHook{values: map[string]string{
 		"vehicle/state": string(VehicleStateParked), "vehicle/seatbox:lock": "closed",
 	}})
 	client.AddHook(&absenceRedisHook{})
+	t.Cleanup(func() { _ = client.Close() })
 	config := &ServiceConfig{HeartbeatTimeout: 40 * time.Second, OffUpdateTime: 30 * time.Minute}
-	s := &Service{ctx: context.Background(), redis: client, config: config, logger: logger,
+	return &Service{ctx: context.Background(), redis: client, config: config, logger: logger,
 		stdLogger: log.New(io.Discard, "", 0)}
-	c := &rigController{uid: []byte{1, 2, 3, 4}}
+}
+
+// addRigReader adds an active-role reader at index to s.
+func addRigReader(t *testing.T, s *Service, index int) (*BatteryReader, *rigController) {
+	t.Helper()
+	logger := s.logger
+	c := &rigController{uid: []byte{1, 2, 3, byte(4 + index)}}
 	r := &BatteryReader{
-		index:   0,
+		index:   index,
 		service: s, ctx: s.ctx, logger: logger, hal: c,
 		stopChan:         make(chan struct{}),
 		restartChan:      make(chan struct{}, 1),
@@ -206,7 +283,7 @@ func buildRigReader(t *testing.T) (*BatteryReader, *rigController) {
 		keepActiveChan:   make(chan struct{}, 1),
 		roleChan:         make(chan roleUpdate, 1),
 	}
-	s.readers = []*BatteryReader{r}
+	s.readers = append(s.readers, r)
 	r.role.Store(BatteryRoleActive)
 	r.enabled.Store(true)
 	r.vehicleState.Store(VehicleStateParked)
@@ -219,7 +296,6 @@ func buildRigReader(t *testing.T) (*BatteryReader, *rigController) {
 		r.fresh.stopTimer()
 		r.cleanupFaultManagement()
 		r.releaseInhibitor()
-		_ = client.Close()
 	})
 	return r, c
 }
@@ -229,6 +305,13 @@ func buildRigReader(t *testing.T) (*BatteryReader, *rigController) {
 func newRigReader(t *testing.T) (*BatteryReader, *rigController) {
 	t.Helper()
 	r, c := buildRigReader(t)
+	startRigReader(t, r)
+	return r, c
+}
+
+// startRigReader starts r's FSM. Call it inside a synctest bubble.
+func startRigReader(t *testing.T, r *BatteryReader) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := r.fsm.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -241,7 +324,6 @@ func newRigReader(t *testing.T) (*BatteryReader, *rigController) {
 		// cleanup below.
 		_ = r.fsm.State()
 	})
-	return r, c
 }
 
 // waitRigState advances virtual time in small steps until the FSM reaches state.

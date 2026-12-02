@@ -44,6 +44,7 @@ func (noopActions) ShouldKeepActiveOnSeatboxOpen() bool    { return false }
 func (noopActions) StartHeartbeatTimer()                   {}
 func (noopActions) ClearHeartbeatTimer()                   {}
 func (noopActions) StopTimerIfBatteryEmpty()               {}
+func (noopActions) RefreshHeartbeatInterval()              {}
 func (noopActions) IsRoleInactive() bool                   { return false }
 func (noopActions) HeartbeatGeneration() uint64            { return 0 }
 

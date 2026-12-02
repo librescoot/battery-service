@@ -43,6 +43,9 @@ type admissionSlot struct {
 	valid         bool
 	// zeroData records that the latest status read decoded an empty tag.
 	zeroData bool
+	// undervoltage records the reader's latched undervoltage fault, which
+	// outlasts asleep frames that carry no fault bits.
+	undervoltage bool
 	// tagPowered records an ACTIVE frame or an admitted ON since the current
 	// tag arrived.
 	tagPowered bool
@@ -174,6 +177,7 @@ func (a *packAdmission) tag(index int, uid []byte) {
 		s.valid = false
 		s.haveFrame = false
 		s.zeroData = false
+		s.undervoltage = false
 		s.tagPowered = false
 		s.written = time.Time{}
 		s.history = nil
@@ -205,6 +209,26 @@ func (a *packAdmission) setZeroData(index int, zero bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.slots[index].zeroData = zero
+}
+
+func (a *packAdmission) setUndervoltage(index int, latched bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.slots[index].undervoltage = latched
+}
+
+func (a *packAdmission) resting(index int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.restingLocked(index)
+}
+
+// restingLocked applies only while the peer supplies. A sole known-bad pack
+// keeps the active heartbeat and admission rounds so it is admitted as soon as
+// its fault clears; the AUX battery depends on it.
+func (a *packAdmission) restingLocked(index int) bool {
+	peer := &a.slots[1-index]
+	return (peer.held || peer.active) && a.slots[index].resting()
 }
 
 func (a *packAdmission) observeAbsent(index int, now time.Time) {
@@ -313,7 +337,24 @@ func (s *admissionSlot) fresh(now time.Time) bool {
 }
 
 func (s *admissionSlot) usable() bool {
-	return s.eligible && s.frame.FaultCode == 0 && !(s.frame.LowSOC && s.frame.Charge == 0)
+	return s.eligible && !s.emptyOrFaulted()
+}
+
+func (s *admissionSlot) emptyOrFaulted() bool {
+	return s.frame.FaultCode != 0 || (s.frame.LowSOC && s.frame.Charge == 0)
+}
+
+// resting reports a known-bad pack that cannot be supplying power: an empty tag
+// not powered in this tag session, or, with no ON or OFF outstanding, a latched
+// undervoltage fault or a frame requestOn refuses as empty or faulted.
+func (s *admissionSlot) resting() bool {
+	if s.held || s.offPending || s.active {
+		return false
+	}
+	if s.zeroData {
+		return !s.tagPowered
+	}
+	return s.undervoltage || (s.haveFrame && s.emptyOrFaulted())
 }
 
 // stable reports whether the latest complete reading was taken under low load.
@@ -408,7 +449,7 @@ func (a *packAdmission) requestOn(index int, now time.Time, maxDelta uint64) (al
 			if !peer.active || peer.offPending {
 				return false, "waiting for peer power confirmation"
 			}
-			if peer.frame.FaultCode != 0 || (peer.frame.LowSOC && peer.frame.Charge == 0) {
+			if peer.emptyOrFaulted() {
 				return false, "peer empty or faulted"
 			}
 			if a.sampling.enabled && (a.sampling.pairedAt.IsZero() || now.Sub(a.sampling.pairedAt) > admissionMaxAge ||
@@ -515,8 +556,8 @@ func (a *packAdmission) decisionOpenLocked(now time.Time) bool {
 	if a.isolation != nil {
 		return true
 	}
-	for _, s := range a.slots {
-		if s.offPending || (s.eligible && !s.absent && !s.zeroData && s.requiresAdmission) {
+	for i, s := range a.slots {
+		if s.offPending || (s.eligible && !s.absent && !s.zeroData && s.requiresAdmission && !a.restingLocked(i)) {
 			return true
 		}
 	}
@@ -543,7 +584,7 @@ func (a *packAdmission) candidateWantsRoundLocked(now time.Time) bool {
 func (a *packAdmission) candidateStateLocked(now time.Time) (wants, needsStill bool) {
 	for i := range a.slots {
 		c, peer := &a.slots[i], &a.slots[1-i]
-		if !c.eligible || c.absent || c.zeroData || c.held || c.offPending || c.active || a.sampling.stopped {
+		if !c.eligible || c.absent || c.zeroData || c.held || c.offPending || c.active || a.sampling.stopped || a.restingLocked(i) {
 			continue
 		}
 		if !c.valid || !c.haveFrame {

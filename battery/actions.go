@@ -255,13 +255,37 @@ func (r *BatteryReader) StopHeartbeatTimer() {
 
 func (r *BatteryReader) StartHeartbeatTimer() {
 	r.StopHeartbeatTimer()
+	r.heartbeatStart = time.Now()
+	r.armHeartbeat(r.GetHeartbeatInterval())
+}
+
+// armHeartbeat schedules the next heartbeat interval after the cycle start.
+func (r *BatteryReader) armHeartbeat(interval time.Duration) {
 	r.heartbeatRunning = true
+	r.heartbeatInterval = interval
 	gen := r.heartbeatGen
-	r.heartbeatTimer = time.AfterFunc(r.GetHeartbeatInterval(), func() {
+	r.heartbeatTimer = time.AfterFunc(time.Until(r.heartbeatStart.Add(interval)), func() {
 		if r.fsm != nil {
 			r.fsm.SendEventPayload(fsm.EvHeartbeatTimeout, gen)
 		}
 	})
+}
+
+// RefreshHeartbeatInterval moves the running heartbeat when the cycle's read
+// put the slot into or out of the resting cadence.
+func (r *BatteryReader) RefreshHeartbeatInterval() {
+	if !r.heartbeatRunning {
+		return
+	}
+	interval := r.GetHeartbeatInterval()
+	if interval == r.heartbeatInterval {
+		return
+	}
+	r.logger.Info("Heartbeat interval changed", "from", r.heartbeatInterval, "to", interval)
+	start := r.heartbeatStart
+	r.StopHeartbeatTimer()
+	r.heartbeatStart = start
+	r.armHeartbeat(interval)
 }
 
 func (r *BatteryReader) HeartbeatGeneration() uint64 {
@@ -288,10 +312,18 @@ func (r *BatteryReader) IsRoleInactive() bool {
 }
 
 func (r *BatteryReader) GetHeartbeatInterval() time.Duration {
-	if r.role.Load() == BatteryRoleInactive {
+	if r.role.Load() == BatteryRoleInactive || r.restingPack() {
 		return r.service.config.OffUpdateTime
 	}
 	return r.service.config.HeartbeatTimeout
+}
+
+// restingPack reports a pack polled like an inactive slot: it cannot be
+// supplying power, admission would refuse it and the other pack supplies, so
+// the BMS is left to sleep.
+func (r *BatteryReader) restingPack() bool {
+	a := r.packAdmission()
+	return a != nil && r.dataSnapshot().State != BMSStateActive && a.resting(r.index)
 }
 
 func (r *BatteryReader) updateLastCmdTime() {

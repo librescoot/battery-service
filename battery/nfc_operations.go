@@ -341,6 +341,7 @@ func (r *BatteryReader) readStatusLocked() (bool, bool) {
 	parsed := r.parseStatusData(status0, status1, status2)
 	if a := r.packAdmission(); a != nil {
 		a.setZeroData(r.index, !parsed)
+		a.setUndervoltage(r.index, r.faultActive(BMSFaultPackVoltLowProt) || r.faultActive(BMSFaultCellVoltLowProt))
 	}
 	if !parsed {
 		// Empty/zero data: parseStatusData already fired fault 33 and

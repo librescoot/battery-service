@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 )
 
 type absenceRedisHook struct {
+	// mu serializes readers sharing one client.
+	mu     sync.Mutex
 	fields map[string]any
 	writes int
 	fail   bool
@@ -29,6 +32,8 @@ func (*absenceRedisHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 }
 func (h *absenceRedisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(_ context.Context, cmds []redis.Cmder) error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		if h.fail {
 			return errors.New("Redis unavailable")
 		}

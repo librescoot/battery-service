@@ -24,7 +24,7 @@ const (
 	checkPresencePollMax = 800 * time.Millisecond
 	// Note: Heartbeat interval is dynamic - see GetHeartbeatInterval()
 	// Active batteries: 40s (configurable via --heartbeat-timeout)
-	// Inactive batteries: 30min (configurable via --off-update-time)
+	// Inactive batteries and resting known-bad packs: 30min (configurable via --off-update-time)
 	timeMaintPollInterval = 30 * time.Minute
 )
 
@@ -90,6 +90,9 @@ type BatteryActions interface {
 	// carries the value as payload.
 	HeartbeatGeneration() uint64
 	StopTimerIfBatteryEmpty()
+	// RefreshHeartbeatInterval re-times the running heartbeat when the
+	// cycle's status read changed the slot's cadence.
+	RefreshHeartbeatInterval()
 	IsRoleInactive() bool
 }
 
@@ -597,6 +600,7 @@ func buildDefinition(data *fsmData) *librefsm.Definition {
 				d := c.Data.(*fsmData)
 				// An empty pack stops cycling here and reports idle.
 				d.actions.StopTimerIfBatteryEmpty()
+				d.actions.RefreshHeartbeatInterval()
 				d.actions.ReleaseInhibitor()
 				if d.admissionPollPending.Load() {
 					c.Send(librefsm.Event{ID: EvAdmissionPoll})

@@ -101,9 +101,37 @@ insertion presence check does not repeat its `INSERTED_IN_SCOOTER` command, and 
 late arrival from the discovery poller does not interrupt a present pack.
 
 A tag whose status blocks read all zero raises critical fault 33 and publishes
-the pack as not present. Its heartbeat keeps the normal interval: with no BMS
-state to compare, the cycle skips the state-correction retry and waits for the
-next heartbeat. Admission treats it as described under the shared rules below.
+the pack as not present. With no BMS state to compare, the cycle skips the
+state-correction retry and waits for the next heartbeat. Admission treats it as
+described under the shared rules below.
+
+### Resting known-bad packs
+
+While the other pack supplies power (reported ACTIVE or holding an ON
+reservation), an active-role pack that cannot be supplying power and is known
+bad is polled at the inactive-slot interval (`--off-update-time`, 30 minutes by
+default) instead of the active heartbeat, so its BMS can sleep. A sole
+known-bad pack keeps the active heartbeat and its admission rounds, so it is
+admitted as soon as its fault clears and the AUX battery charges again. Known
+bad means a latched undervoltage fault (10 or 11), a last complete frame that
+admission refuses as empty or faulted (any BMS fault bit, or low-SOC flag with
+zero charge), or an empty tag (fault 33). Not supplying means the last frame is not `active` and no
+ON or OFF command is outstanding; an empty tag additionally must not have
+reported `active` or received ON since it arrived. Each slow cycle runs the
+normal command sequence; admission still defers ON, so the only write is
+`SEATBOX_CLOSED`.
+
+The interval is chosen when a cycle starts and re-timed from that start once its
+status read changes the classification, so the first read showing a known-bad
+pack moves the next heartbeat out to the slow interval, and a read showing
+recovery (latch release, fault cleared, data on an empty tag) brings it back to
+the active interval. If the other pack stops supplying, the resting pack is no
+longer exempt from admission rounds, and the next round's cycle restarts its
+heartbeat at the active interval. Seatbox events and tag changes still start a
+cycle immediately. A resting pack opens no admission rounds: neither an invalidated
+reading, such as a frame with the sensor 0/1 temperature artifact, nor a pending
+requalification after a seatbox or tag event polls it early. Drive-start demand
+still prompts reads. The ON gate itself is unchanged.
 
 NFC transactions hold pm-service's suspend inhibitor. A heartbeat cycle holds one
 connection from its first command until it waits for the next heartbeat; a write
@@ -197,13 +225,14 @@ Admission uses complete NFC reads acquired within the last 10 seconds, after
 one-time confirmation of the selected tag, not cached Redis voltage. Missing, stale, truncated or substituted data cannot
 admit a pack. When a decision is open, a round prompts both reader FSMs to read
 their packs together. A decision is open while an OFF command or isolation is
-pending, a pack awaits (re)qualification, two running packs have not been read
+pending, a pack that is not resting (see above) awaits (re)qualification, two running packs have not been read
 together since the last tag, role, vehicle-state or OFF event, or an idle pack
 could join. Two running packs and a single pack are not read in between; their
 regular heartbeats and status reads continue, and a heartbeat read outside a
 round does not reopen the decision.
 
-An idle pack next to a running one is read by its own heartbeat. No round runs
+An idle pack next to a running one is read by its own heartbeat; a resting
+known-bad pack next to a supply never asks for a round. No round runs
 while their voltages differ by more than `scooter.max-voltage-delta`. Once they
 are within it (or a voltage is unknown) and the vehicle has stood in a non-drive
 state for 5 seconds, one round reads both packs and decides. A pack that was read
