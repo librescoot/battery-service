@@ -382,6 +382,8 @@ func (r *BatteryReader) handleDeparture(reason string) {
 	r.fresh.stopTimer()
 	r.fresh = tagFreshness{}
 	r.data = BMSData{Present: false}
+	r.sessionFrame = false
+	r.emptyTag.Store(false)
 	r.hwFaults = hwFaultFrame{}
 	r.powerSample = BMSData{}
 	r.setFault(BMSFaultUnexpectedPowerOff, false)

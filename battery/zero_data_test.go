@@ -1,16 +1,20 @@
 package battery
 
 import (
+	"fmt"
+	"maps"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"battery-service/battery/fsm"
+
+	"github.com/redis/go-redis/v9"
 )
 
-// A tag that reads empty raises the critical zero-data fault and publishes the
-// pack as absent. The heartbeat cycle must then settle in wait_update and
-// release the suspend inhibitor instead of retrying the state correction.
+// A tag that reads empty has no state to compare. The heartbeat cycle must
+// settle in wait_update and release the suspend inhibitor instead of retrying
+// the state correction.
 func TestZeroDataPackKeepsHeartbeatCadence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := useRigDialer(t)
@@ -23,8 +27,8 @@ func TestZeroDataPackKeepsHeartbeatCadence(t *testing.T) {
 		c.setZero(true)
 		time.Sleep(r.GetHeartbeatInterval())
 		synctest.Wait()
-		if !r.faultActive(BMSFaultBMSZeroData) {
-			t.Fatal("empty tag did not raise the zero-data fault")
+		if !r.emptyTag.Load() {
+			t.Fatal("empty tag not recorded")
 		}
 		before := len(c.snapshot())
 
@@ -154,4 +158,103 @@ func TestStatusReadReportsZeroDataToAdmission(t *testing.T) {
 			t.Fatalf("zeroData = %t after a read with zero=%t", a.slots[0].zeroData, zero)
 		}
 	}
+}
+
+// zeroReadRig is a reader on rigController whose Redis hook records the
+// published hash fields and the fault stream.
+func zeroReadRig(t *testing.T) (*BatteryReader, *rigController, *powerFaultHook) {
+	t.Helper()
+	r, c := buildRigReader(t)
+	h := &powerFaultHook{}
+	client := redis.NewClient(&redis.Options{Addr: "unused", MaxRetries: -1})
+	client.AddHook(h)
+	t.Cleanup(func() { _ = client.Close() })
+	r.service.redis = client
+	r.tagsDiscovered = true
+	return r, c, h
+}
+
+func requireRead(t *testing.T, r *BatteryReader) {
+	t.Helper()
+	if !r.readStatus() {
+		t.Fatal("status read failed")
+	}
+}
+
+func requirePublished(t *testing.T, h *powerFaultHook, field, want string) {
+	t.Helper()
+	if got := fmt.Sprint(h.fields[field]); got != want {
+		t.Fatalf("published %s = %q, want %q", field, got, want)
+	}
+}
+
+func requireNoFaultEvents(t *testing.T, h *powerFaultHook, fault BMSFault) {
+	t.Helper()
+	if set, cleared := faultEvents(h, fault); set != 0 || cleared != 0 {
+		t.Fatalf("fault %d events: set=%d cleared=%d, want none", fault, set, cleared)
+	}
+}
+
+// A deeply discharged pack's tag reads all zero until its BMS wakes. The pack
+// is published not present without a fault, the reader keeps tracking it, and
+// its undervoltage latches once data arrives.
+func TestZeroReadsBeforeFirstFrame(t *testing.T) {
+	r, c, h := zeroReadRig(t)
+	c.setZero(true)
+	for i := 0; i < 3; i++ {
+		requireRead(t, r)
+	}
+	requirePublished(t, h, "present", "false")
+	requirePublished(t, h, "state", "unknown")
+	requirePublished(t, h, "voltage", "0")
+	if h.writes != 1 {
+		t.Fatalf("%d publications for three empty reads, want 1", h.writes)
+	}
+	if !r.dataSnapshot().Present || !r.hasCachedBattery() {
+		t.Fatal("reader stopped tracking the pack")
+	}
+	if len(h.events) != 0 {
+		t.Fatalf("fault events for empty reads: %v", h.events)
+	}
+
+	c.setZero(false)
+	c.setFrame(uvFrame)
+	requireRead(t, r)
+	requirePublished(t, h, "present", "true")
+	requirePublished(t, h, "state", "idle")
+	requirePublished(t, h, "voltage", fmt.Sprint(uvLatchMv))
+	if set, cleared := faultEvents(h, BMSFaultCellVoltLowProt); set != 1 || cleared != 0 {
+		t.Fatalf("fault 11 events: set=%d cleared=%d, want 1/0", set, cleared)
+	}
+	requireNoFaultEvents(t, h, 33)
+}
+
+// An empty read after a valid frame is no data for that read: the published
+// frame and the undervoltage latch stay.
+func TestZeroReadKeepsLastFrame(t *testing.T) {
+	r, c, h := zeroReadRig(t)
+	c.setFrame(uvFrame)
+	requireRead(t, r)
+	published, writes := maps.Clone(h.fields), h.writes
+
+	c.setZero(true)
+	requireRead(t, r)
+	requireRead(t, r)
+	if h.writes != writes || !maps.Equal(h.fields, published) {
+		t.Fatalf("empty reads republished the pack: %d writes, fields %v", h.writes-writes, h.fields)
+	}
+	if d := r.dataSnapshot(); !d.Present || d.Voltage != uvLatchMv || d.State != BMSStateIdle {
+		t.Fatalf("snapshot after empty reads = %+v, want the last frame", d)
+	}
+
+	c.setZero(false)
+	c.setFrame(rigFrame{state: BMSStateIdle, voltage: uvLatchMv + 10})
+	requireRead(t, r)
+	if !r.faultActive(BMSFaultCellVoltLowProt) {
+		t.Fatal("undervoltage latch lost across empty reads")
+	}
+	if set, cleared := faultEvents(h, BMSFaultCellVoltLowProt); set != 1 || cleared != 0 {
+		t.Fatalf("fault 11 events: set=%d cleared=%d, want 1/0", set, cleared)
+	}
+	requireNoFaultEvents(t, h, 33)
 }

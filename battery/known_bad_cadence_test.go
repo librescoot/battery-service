@@ -153,8 +153,8 @@ func TestEmptyTagRestsAtSlowCadence(t *testing.T) {
 		rig := newKnownBadRig(t, uvFrame)
 		rig.badC.setZero(true)
 		rig.start(t)
-		if !rig.bad.faultActive(BMSFaultBMSZeroData) {
-			t.Fatal("zero-data fault not raised")
+		if !rig.bad.emptyTag.Load() {
+			t.Fatal("empty tag not recorded")
 		}
 		assertSlowCadence(t, rig)
 	})
@@ -256,8 +256,8 @@ func TestRestingPackReturnsToNormalCadenceOnRecovery(t *testing.T) {
 			waitRestingRead(t, rig)
 			rig.badC.setZero(false)
 			waitRestingRead(t, rig)
-			if rig.bad.faultActive(BMSFaultBMSZeroData) {
-				t.Fatal("zero-data fault not cleared")
+			if rig.bad.emptyTag.Load() {
+				t.Fatal("empty tag state not cleared")
 			}
 			assertNormalCadence(t, rig)
 		})

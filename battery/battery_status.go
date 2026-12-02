@@ -9,8 +9,7 @@ import (
 
 func (r *BatteryReader) parseStatusData(status0, status1, status2 []byte) bool {
 	if len(status0) == 0 || len(status1) == 0 || len(status2) == 0 {
-		r.data.EmptyOr0Data++
-		r.setFault(BMSFaultBMSZeroData, true)
+		r.markEmptyTag()
 		return false
 	}
 
@@ -28,14 +27,16 @@ func (r *BatteryReader) parseStatusData(status0, status1, status2 []byte) bool {
 	}
 
 	if allZero {
-		r.data.EmptyOr0Data++
-		r.setFault(BMSFaultBMSZeroData, true)
+		r.markEmptyTag()
 		return false
 	}
 
 	r.data.Present = true
 	r.data.EmptyOr0Data = 0
-	r.setFault(BMSFaultBMSZeroData, false)
+	if r.emptyTag.Swap(false) {
+		r.logger.Info("Tag carries data again")
+	}
+	r.sessionFrame = true
 
 	if len(status0) >= 16 {
 		r.data.Voltage = uint(status0[0]) | uint(status0[1])<<8
@@ -100,6 +101,13 @@ func (r *BatteryReader) parseStatusData(status0, status1, status2 []byte) bool {
 	r.updateFaultsFromBatteryData()
 
 	return true
+}
+
+func (r *BatteryReader) markEmptyTag() {
+	r.data.EmptyOr0Data++
+	if !r.emptyTag.Swap(true) {
+		r.logger.Info("Tag reads empty, no data this read")
+	}
 }
 
 // sensors01Suspect reports whether temperature sensors 0 and 1 are both sitting
@@ -261,7 +269,9 @@ func (r *BatteryReader) sendStatusUpdate() {
 	r.publishData()
 	r.noteFrameFreshness()
 
-	effectivePresent := r.data.Present
+	// A tag that has read empty since it arrived is published as absent; the
+	// reader still tracks the pack as present.
+	effectivePresent := r.data.Present && (r.sessionFrame || !r.emptyTag.Load())
 
 	hashKey := fmt.Sprintf("battery:%d", r.index)
 	channel := fmt.Sprintf("battery:%d", r.index)

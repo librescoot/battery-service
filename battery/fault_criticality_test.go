@@ -32,7 +32,4 @@ func TestIsCriticalFollowsConfig(t *testing.T) {
 	if BMSFaultCellVoltLowProt.IsCritical() {
 		t.Error("BMSFaultCellVoltLowProt must remain non-critical")
 	}
-	if !BMSFaultBMSZeroData.IsCritical() {
-		t.Error("BMSFaultBMSZeroData must remain critical")
-	}
 }

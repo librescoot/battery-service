@@ -190,7 +190,6 @@ const (
 	BMSFaultReserved2           BMSFault = 16
 
 	BMSFaultBMSNotFollowingCmd BMSFault = 32
-	BMSFaultBMSZeroData        BMSFault = 33
 	BMSFaultBMSCommsError      BMSFault = 34
 	BMSFaultNFCReaderError     BMSFault = 35
 	BMSFaultUnexpectedPowerOff BMSFault = 36
@@ -399,6 +398,12 @@ type BatteryReader struct {
 	snapshot atomic.Pointer[BMSData]
 	// zeroRetryReset asks the next status read to clear EmptyOr0Data.
 	zeroRetryReset atomic.Bool
+	// emptyTag records that the latest status read decoded an all-zero or
+	// empty tag. It is no data for that read, not a fault.
+	emptyTag atomic.Bool
+	// sessionFrame records a decoded frame since the current tag arrived;
+	// r.data then belongs to this tag. Guarded by nfcMu.
+	sessionFrame bool
 
 	// Event loop control
 	stopChan    chan struct{}

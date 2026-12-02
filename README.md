@@ -100,10 +100,14 @@ neither start a second poller nor push the watchdog back, a restart during the
 insertion presence check does not repeat its `INSERTED_IN_SCOOTER` command, and a
 late arrival from the discovery poller does not interrupt a present pack.
 
-A tag whose status blocks read all zero raises critical fault 33 and publishes
-the pack as not present. With no BMS state to compare, the cycle skips the
-state-correction retry and waits for the next heartbeat. Admission treats it as
-described under the shared rules below.
+A tag whose status blocks read all zero carries no data for that read; it is
+not a fault. The last frame read from the current tag stays published, or, with
+none yet, the pack is published not present with state `unknown` and zero
+measurements while the reader keeps tracking it. Fault states, including a
+latched undervoltage, are unchanged.
+With no BMS state to compare, the cycle skips the state-correction retry and
+waits for the next heartbeat. Admission treats it as described under the shared
+rules below.
 
 ### Resting known-bad packs
 
@@ -115,7 +119,7 @@ known-bad pack keeps the active heartbeat and its admission rounds, so it is
 admitted as soon as its fault clears and the AUX battery charges again. Known
 bad means a latched undervoltage fault (10 or 11), a last complete frame that
 admission refuses as empty or faulted (any BMS fault bit, or low-SOC flag with
-zero charge), or an empty tag (fault 33). Not supplying means the last frame is not `active` and no
+zero charge), or an empty tag. Not supplying means the last frame is not `active` and no
 ON or OFF command is outstanding; an empty tag additionally must not have
 reported `active` or received ON since it arrived. Each slow cycle runs the
 normal command sequence; admission still defers ON, so the only write is

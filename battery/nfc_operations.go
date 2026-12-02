@@ -180,6 +180,7 @@ func (r *BatteryReader) noteTagPresent(uid []byte) {
 		a.tag(r.index, uid)
 	}
 	r.powerSample = BMSData{}
+	r.sessionFrame = false
 	r.currentTagUID = append([]byte(nil), uid...)
 	r.logger.Info(fmt.Sprintf("Tag arrived: UID=%X", uid))
 
@@ -344,9 +345,7 @@ func (r *BatteryReader) readStatusLocked() (bool, bool) {
 		a.setUndervoltage(r.index, r.faultActive(BMSFaultPackVoltLowProt) || r.faultActive(BMSFaultCellVoltLowProt))
 	}
 	if !parsed {
-		// Empty/zero data: parseStatusData already fired fault 33 and
-		// called sendNotPresent(). Don't log zeroed r.data as status,
-		// don't re-clear the fault, don't re-publish.
+		r.holdEmptyTagData()
 		return true, false
 	}
 
@@ -372,6 +371,20 @@ func (r *BatteryReader) readStatusLocked() (bool, bool) {
 	r.sendStatusUpdate()
 
 	return true, len(status1) >= 16
+}
+
+// holdEmptyTagData keeps the last frame of this tag session through an empty
+// read. With none yet, the pack is published not present in an unknown state.
+// Caller holds nfcMu.
+func (r *BatteryReader) holdEmptyTagData() {
+	if r.sessionFrame {
+		return
+	}
+	unknown := BMSData{Present: true, EmptyOr0Data: r.data.EmptyOr0Data}
+	if r.data != unknown {
+		r.data = unknown
+		r.sendStatusUpdate()
+	}
 }
 
 func (r *BatteryReader) WriteCommand(cmd fsm.BMSCommand) {

@@ -39,7 +39,6 @@ var faultConfigs = map[BMSFault]FaultConfig{
 	BMSFaultReserved2:           {BMSFaultReserved2, "Reserved fault 2", 0, 0, false},
 
 	BMSFaultBMSNotFollowingCmd: {BMSFaultBMSNotFollowingCmd, "Battery not responding to commands", 5 * time.Second, 10 * time.Second, false},
-	BMSFaultBMSZeroData:        {BMSFaultBMSZeroData, "Battery data unavailable", 0, 0, true},
 	BMSFaultBMSCommsError:      {BMSFaultBMSCommsError, "Battery communication failed", 5 * time.Second, 10 * time.Second, true},
 	BMSFaultNFCReaderError:     {BMSFaultNFCReaderError, "NFC reader malfunction", 30 * time.Second, 0, true},
 	BMSFaultUnexpectedPowerOff: {BMSFaultUnexpectedPowerOff, "Battery switched off unexpectedly", 0, 0, false},
@@ -359,13 +358,6 @@ func (r *BatteryReader) updateFaultsFromBatteryData() {
 		prev := r.hwFaults
 		r.hwFaults = hwFaultFrame{code: r.data.FaultCode, serial: r.data.SerialNumber, voltageMv: r.data.Voltage}
 		r.parseHardwareFaults(r.hwFaults, prev)
-	}
-
-	// Check for changes in zero data state
-	wasZeroData := r.previousData.EmptyOr0Data > 0
-	isZeroData := r.data.EmptyOr0Data > 0
-	if wasZeroData != isZeroData {
-		r.setFault(BMSFaultBMSZeroData, isZeroData)
 	}
 }
 
