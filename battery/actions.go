@@ -168,6 +168,11 @@ func (r *BatteryReader) ShouldSendOn() bool {
 }
 
 func (r *BatteryReader) CheckStateCorrect() bool {
+	// An empty tag carries no state to compare. Retrying the correction would
+	// loop without leaving the cycle; the heartbeat keeps reading the pack.
+	if r.faultActive(BMSFaultBMSZeroData) {
+		return true
+	}
 	state := r.dataSnapshot().State
 	if r.enabled.Load() && !r.isBatteryEmpty() {
 		if a := r.packAdmission(); a != nil && a.waiting(r.index, state) {

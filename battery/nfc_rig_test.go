@@ -34,6 +34,8 @@ type rigController struct {
 	ops  []rigOp
 	uid  []byte
 	last uint16
+	// zero serves all-zero status blocks, as read from an empty tag.
+	zero bool
 	// discoveryDelay models a slow RF discovery cycle. It applies to
 	// StartDiscovery only: a sleeper holding nfcMu while another goroutine
 	// waits for it would stall synctest, and the tag_absent poller only polls.
@@ -62,6 +64,12 @@ func (c *rigController) setUID(uid []byte) {
 	c.uid = uid
 }
 
+func (c *rigController) setZero(zero bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.zero = zero
+}
+
 func (c *rigController) ReadBinary(address uint16) ([]byte, error) {
 	c.mu.Lock()
 	// Verified reads repeat each block; record one op per status frame.
@@ -69,8 +77,12 @@ func (c *rigController) ReadBinary(address uint16) ([]byte, error) {
 		c.ops = append(c.ops, rigOp{at: time.Now()})
 	}
 	c.last = address
+	zero := c.zero
 	c.mu.Unlock()
 	data := make([]byte, 16)
+	if zero {
+		return data, nil
+	}
 	switch address {
 	case 0x0300:
 		binary.LittleEndian.PutUint16(data, 50000)

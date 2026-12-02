@@ -59,6 +59,13 @@ func (r *BatteryReader) setFault(fault BMSFault, present bool) {
 	r.setFaultLocked(fault, present)
 }
 
+func (r *BatteryReader) faultActive(fault BMSFault) bool {
+	r.faultMu.Lock()
+	defer r.faultMu.Unlock()
+	state := r.faultStates[fault]
+	return state != nil && state.Present
+}
+
 // setFaultLocked implements fault state changes. Must be called with faultMu held.
 // Timer callbacks and clearLesserFaults use this to avoid recursive locking.
 func (r *BatteryReader) setFaultLocked(fault BMSFault, present bool) {

@@ -100,6 +100,11 @@ neither start a second poller nor push the watchdog back, a restart during the
 insertion presence check does not repeat its `INSERTED_IN_SCOOTER` command, and a
 late arrival from the discovery poller does not interrupt a present pack.
 
+A tag whose status blocks read all zero raises critical fault 33 and publishes
+the pack as not present. Its heartbeat keeps the normal interval: with no BMS
+state to compare, the cycle skips the state-correction retry and waits for the
+next heartbeat.
+
 NFC transactions hold pm-service's suspend inhibitor. A heartbeat cycle holds one
 connection from its first command until it waits for the next heartbeat; a write
 outside such a cycle holds its own for the write only. A failed acquisition is
