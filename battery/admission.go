@@ -43,7 +43,10 @@ type admissionSlot struct {
 	valid         bool
 	// zeroData records that the latest status read decoded an empty tag.
 	zeroData bool
-	history  []admissionSample
+	// tagPowered records an ACTIVE frame or an admitted ON since the current
+	// tag arrived.
+	tagPowered bool
+	history    []admissionSample
 
 	// A command reservation counts as a possible live supply even if its
 	// write fails. Only positive OFF evidence may release it; a read error
@@ -171,6 +174,7 @@ func (a *packAdmission) tag(index int, uid []byte) {
 		s.valid = false
 		s.haveFrame = false
 		s.zeroData = false
+		s.tagPowered = false
 		s.written = time.Time{}
 		s.history = nil
 		if nonDrivingVehicle(a.vehicle) {
@@ -237,6 +241,7 @@ func (a *packAdmission) observeLocked(index int, data BMSData, now time.Time) {
 	// storage-only; missing data afterwards cannot establish electrical OFF.
 	if data.State == BMSStateActive {
 		s.powerTracked = true
+		s.tagPowered = true
 	}
 	if s.serial != "" && data.SerialNumber != "" && s.serial != data.SerialNumber {
 		a.cancelRoundLocked("pack identity changed")
@@ -296,6 +301,13 @@ func (s *admissionSlot) appendHistory(data BMSData, now time.Time) {
 	s.history = []admissionSample{{data: data, at: now}}
 }
 
+// emptyUnpowered reports a pack whose tag reads empty and which has neither
+// reported ACTIVE nor been admitted ON since its tag arrived. It cannot be
+// supplying power, so it does not block the other pack.
+func (s *admissionSlot) emptyUnpowered() bool {
+	return s.zeroData && !s.tagPowered && !s.held && !s.offPending
+}
+
 func (s *admissionSlot) fresh(now time.Time) bool {
 	return s.valid && now.Sub(s.observed) <= admissionMaxAge
 }
@@ -326,6 +338,7 @@ func (a *packAdmission) requestOn(index int, now time.Time, maxDelta uint64) (al
 		if allowed {
 			a.slots[index].lastOnAt = now
 			a.slots[index].requiresAdmission = false
+			a.slots[index].tagPowered = true
 		}
 		a.mu.Unlock()
 	}()
@@ -380,7 +393,7 @@ func (a *packAdmission) requestOn(index int, now time.Time, maxDelta uint64) (al
 	if !s.usable() {
 		return false, "pack empty or faulted"
 	}
-	if peer.monitored && (peer.powerTracked || peer.held || peer.offPending) {
+	if peer.monitored && (peer.powerTracked || peer.held || peer.offPending) && !peer.emptyUnpowered() {
 		absent := peer.absent && now.Sub(peer.observed) <= admissionMaxAge
 		if !absent && !peer.fresh(now) {
 			return false, "waiting for fresh peer data"
@@ -503,7 +516,7 @@ func (a *packAdmission) decisionOpenLocked(now time.Time) bool {
 		return true
 	}
 	for _, s := range a.slots {
-		if s.offPending || (s.eligible && !s.absent && s.requiresAdmission) {
+		if s.offPending || (s.eligible && !s.absent && !s.zeroData && s.requiresAdmission) {
 			return true
 		}
 	}
@@ -530,7 +543,7 @@ func (a *packAdmission) candidateWantsRoundLocked(now time.Time) bool {
 func (a *packAdmission) candidateStateLocked(now time.Time) (wants, needsStill bool) {
 	for i := range a.slots {
 		c, peer := &a.slots[i], &a.slots[1-i]
-		if !c.eligible || c.absent || c.held || c.offPending || c.active || a.sampling.stopped {
+		if !c.eligible || c.absent || c.zeroData || c.held || c.offPending || c.active || a.sampling.stopped {
 			continue
 		}
 		if !c.valid || !c.haveFrame {
@@ -569,10 +582,10 @@ func (a *packAdmission) needsPollLocked(now time.Time) bool {
 	if !a.coordinated {
 		return false
 	}
-	// No round can pair or admit while a tracked pack reads empty, and every
-	// round would drive both readers through a command cycle.
+	// No round can pair or admit while a possibly powered pack reads empty,
+	// and every round would drive both readers through a command cycle.
 	for _, s := range a.slots {
-		if s.monitored && s.zeroData && (s.powerTracked || s.held || s.offPending) {
+		if s.monitored && s.zeroData && !s.emptyUnpowered() {
 			return false
 		}
 	}

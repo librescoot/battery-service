@@ -103,9 +103,7 @@ late arrival from the discovery poller does not interrupt a present pack.
 A tag whose status blocks read all zero raises critical fault 33 and publishes
 the pack as not present. Its heartbeat keeps the normal interval: with no BMS
 state to compare, the cycle skips the state-correction retry and waits for the
-next heartbeat. While such a pack is eligible or has been seen ACTIVE, no
-admission round runs, since none could pair or admit the other pack without its
-data. Rounds resume after the first read that decodes data.
+next heartbeat. Admission treats it as described under the shared rules below.
 
 NFC transactions hold pm-service's suspend inhibitor. A heartbeat cycle holds one
 connection from its first command until it waits for the next heartbeat; a write
@@ -174,6 +172,12 @@ The shared rules are:
   OFF still counts as possible power. It may also start while the vehicle state is
   missing, so the AUX battery keeps charging. Unrecognized vehicle states block
   new activation.
+- A peer whose tag reads all zero and which has neither reported ACTIVE nor been
+  admitted ON since its tag arrived is not a possible live supply; the other pack
+  is judged as a first supply. An empty peer that reported ACTIVE or received ON
+  in that tag session still counts. Once its tag carries data again, the normal
+  dual-pack rules apply. No admission round runs while an empty peer counts as
+  possible power, or once the other pack runs next to it.
 - Adding another supply requires standstill: a known non-drive state such as
   `parked` or `stand-by` that has held for 5 seconds, or `ready-to-drive` with the
   ECU reporting zero rpm, zero speed and throttle off continuously for 5 seconds.

@@ -52,29 +52,91 @@ func TestZeroDataPackKeepsHeartbeatCadence(t *testing.T) {
 	})
 }
 
-// No paired round can complete while a tracked pack reads empty, so the poller
-// must stop prompting both readers until its tag carries data again.
-func TestZeroDataPackStopsAdmissionRounds(t *testing.T) {
+// emptyPeerPolicy models two eligible packs in stand-by, slot 0 deeply
+// discharged and slot 1 healthy, both idle with confirmed tags. powerSlot0
+// gives slot 0 a power history in its current tag session before its tag
+// reads empty.
+func emptyPeerPolicy(t *testing.T, powerSlot0 func(a *packAdmission, now time.Time)) (*packAdmission, time.Time) {
+	t.Helper()
 	a := newAdmissionTestPolicy()
 	a.sampling.enabled = true
 	a.conservative = true
 	a.setVehicleAt(VehicleStateStandby, admissionTestTime.Add(-time.Hour))
-	for i, mv := range []uint{41676, 57116} {
-		a.tag(i, []byte{byte(i + 1)})
-		observeWritten(a, i, admissionFrame(mv, BMSStateIdle), admissionTestTime)
+	a.observeAbsent(1, admissionTestTime.Add(-time.Minute))
+	a.tag(0, []byte{1})
+	observeWritten(a, 0, admissionFrame(41676, BMSStateIdle), admissionTestTime.Add(-50*time.Second))
+	if powerSlot0 != nil {
+		powerSlot0(a, admissionTestTime.Add(-40*time.Second))
+		if a.slots[0].held || a.slots[0].offPending {
+			t.Fatal("setup must leave only the tag session's power history")
+		}
 	}
-	now := admissionTestTime.Add(time.Second)
-	requireBeginRound(t, a, now, true)
-
 	a.setZeroData(0, true)
 	a.failAcquisition(0, 0, acquisition{})
-	for i := 1; i <= 20; i++ {
-		requireBeginRound(t, a, now.Add(time.Duration(i)*admissionPollInterval), false)
-	}
+	a.tag(1, []byte{2})
+	observeWritten(a, 1, admissionFrame(57116, BMSStateIdle), admissionTestTime)
+	return a, admissionTestTime.Add(time.Second)
+}
 
-	later := now.Add(time.Minute)
+func TestEmptyNeverPoweredPeerAdmitsSoleSupply(t *testing.T) {
+	a, now := emptyPeerPolicy(t, nil)
+	requireAdmission(t, a, 1, now, true)
+	requireAdmission(t, a, 0, now, false)
+}
+
+func TestEmptyPoweredPeerStillBlocks(t *testing.T) {
+	for name, power := range map[string]func(a *packAdmission, at time.Time){
+		"seen active": func(a *packAdmission, at time.Time) {
+			a.observe(0, admissionFrame(41700, BMSStateActive), at)
+			a.observe(0, admissionFrame(41690, BMSStateIdle), at.Add(time.Second))
+		},
+		"ON written": func(a *packAdmission, at time.Time) {
+			a.observeAbsent(1, at)
+			requireAdmission(t, a, 0, at, true)
+			a.observe(0, admissionFrame(41690, BMSStateIdle), at.Add(admissionOnSettle+time.Second))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, now := emptyPeerPolicy(t, power)
+			if ok, why := a.requestOn(1, now, DefaultMaxVoltageDeltaMV); ok || why != "waiting for fresh peer data" {
+				t.Fatalf("slot 1 admission = %t (%s), want blocked on peer data", ok, why)
+			}
+			requireBeginRound(t, a, now, false)
+		})
+	}
+}
+
+func TestEmptyPeerRecoveryRestoresPairingRules(t *testing.T) {
+	a, now := emptyPeerPolicy(t, nil)
+	requireAdmission(t, a, 1, now, true)
+	running := now.Add(2 * time.Second)
+	a.observe(1, admissionFrame(57110, BMSStateActive), running)
+
+	later := running.Add(time.Second)
 	a.setZeroData(0, false)
 	a.observe(0, admissionFrame(41680, BMSStateIdle), later)
+	if ok, why := a.requestOn(0, later, DefaultMaxVoltageDeltaMV); ok || why == "waiting for fresh pack data" {
+		t.Fatalf("recovered pack admission = %t (%s), want a pairing refusal", ok, why)
+	}
+	requireAdmission(t, a, 1, later, true)
+}
+
+// Rounds keep prompting reads while the healthy pack can still be admitted
+// next to an empty, never-powered peer; once it runs, nothing further can be
+// decided until the empty tag carries data again.
+func TestEmptyPeerRoundsStopOnceSupplyRuns(t *testing.T) {
+	a, now := emptyPeerPolicy(t, nil)
+	requireBeginRound(t, a, now, true)
+	requireAdmission(t, a, 1, now.Add(time.Second), true)
+	running := now.Add(2 * time.Second)
+	a.observe(1, admissionFrame(57110, BMSStateActive), running)
+	for i := 1; i <= 20; i++ {
+		requireBeginRound(t, a, running.Add(time.Duration(i)*admissionPollInterval), false)
+	}
+
+	later := running.Add(time.Minute)
+	a.setZeroData(0, false)
+	a.observe(0, admissionFrame(56900, BMSStateIdle), later)
 	requireBeginRound(t, a, later.Add(time.Second), true)
 }
 
