@@ -254,14 +254,20 @@ func (s *Service) loadInitialVehicleState() {
 
 func (s *Service) handleVehicleStateMessage() {
 	vehicleState, err := s.redis.HGet(s.ctx, "vehicle", "state").Result()
-	if err != nil {
+	if err == redis.Nil {
 		// Readers keep their last state; only admission treats the vehicle as
 		// unknown until the next report.
-		s.logger.Error(fmt.Sprintf("Failed to fetch vehicle state: %v", err))
+		s.logger.Error("Vehicle state missing")
 		s.vehicleState = VehicleStateUnknown
 		if s.admission != nil {
 			s.admission.setVehicle(VehicleStateUnknown)
 		}
+		return
+	}
+	if err != nil {
+		// A failed read says nothing about the vehicle; dropping a known
+		// ready-to-drive here would stall a paused handover's keepalives.
+		s.logger.Error(fmt.Sprintf("Failed to fetch vehicle state, keeping %q: %v", s.vehicleState, err))
 		return
 	}
 

@@ -1,6 +1,7 @@
 package battery
 
 import (
+	"errors"
 	"io"
 	"log"
 	"testing"
@@ -104,4 +105,35 @@ func TestMissingVehicleStateDelaysSecondPackUntilStill(t *testing.T) {
 			t.Fatalf("reader vehicle state = %q", r.vehicleState.Load())
 		}
 	})
+}
+
+func TestVehicleStateReadErrorKeepsHandoverKeepalive(t *testing.T) {
+	s, hook := admissionSettingService(t, map[string]string{"vehicle/state": string(VehicleStateReadyToDrive)})
+	s.readers = nil
+	a := newAdmissionTestPolicy()
+	s.admission = a
+	stablePair(a, 0, 51000, 55000, 0, admissionTestTime)
+	now := admissionTestTime.Add(admissionStableTime)
+	if !a.shouldIsolate(0, now, 1000) || !a.isolationOffAttempt(0, now) {
+		t.Fatal("handover failed to start")
+	}
+	s.handleVehicleStateMessage()
+	now = now.Add(time.Second)
+	a.observe(0, admissionFrame(51001, BMSStateActive), now)
+	now = now.Add(100 * time.Millisecond)
+	requireAdmission(t, a, 0, now, true)
+
+	hook.err = errors.New("i/o timeout")
+	s.handleVehicleStateMessage()
+	if a.shouldIsolate(0, now, 1000) {
+		t.Fatal("read error resumed the paused handover OFF")
+	}
+	requireAdmission(t, a, 0, now, true)
+
+	hook.err = nil
+	delete(hook.values, "vehicle/state")
+	s.handleVehicleStateMessage()
+	if ok, reason := a.requestOn(0, now, DefaultMaxVoltageDeltaMV); ok || reason != "waiting for OFF confirmation" {
+		t.Fatalf("missing vehicle state: %t (%s)", ok, reason)
+	}
 }
