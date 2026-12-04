@@ -10,9 +10,8 @@ import (
 )
 
 var (
-	uvFrame      = rigFrame{state: BMSStateIdle, faultCode: uvBit, voltage: uvLatchMv}
-	supplyFrame  = rigFrame{state: BMSStateActive, voltage: 50000}
-	healthyFrame = rigFrame{state: BMSStateIdle, voltage: 49800}
+	uvFrame     = rigFrame{state: BMSStateIdle, faultCode: uvBit, voltage: uvLatchMv}
+	supplyFrame = rigFrame{state: BMSStateActive, voltage: 50000}
 )
 
 // knownBadRig runs both readers and the admission poller: slot 1 supplies,
