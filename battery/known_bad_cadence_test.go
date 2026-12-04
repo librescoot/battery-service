@@ -248,6 +248,8 @@ func TestRestingPackCyclesOnTagChange(t *testing.T) {
 		if d := waitNextRead(t, rig.badC, 10*time.Second); d > 5*time.Second {
 			t.Fatalf("tag change: status read after %s", d)
 		}
+		// The read is counted before its result is stored.
+		synctest.Wait()
 		if v := rig.bad.dataSnapshot().Voltage; v != 45000 {
 			t.Fatalf("voltage after tag change = %d, want the new pack's 45000", v)
 		}
