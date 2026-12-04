@@ -110,7 +110,7 @@ func TestTagAbsentIgnoresRestartAndDeparture(t *testing.T) {
 						t.Fatalf("%d live pollers after %d events", n, i+1)
 					}
 				}
-				time.Sleep(entered.Add(timeCheckReader).Sub(time.Now()))
+				time.Sleep(time.Until(entered.Add(timeCheckReader)))
 				synctest.Wait()
 				a.mu.Lock()
 				finished := append([]time.Time(nil), a.finished...)

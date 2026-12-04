@@ -130,7 +130,7 @@ func (a *packAdmission) setVehicle(state VehicleState) {
 func (a *packAdmission) setVehicleAt(state VehicleState, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.vehicle != state && !(nonDrivingVehicle(a.vehicle) && nonDrivingVehicle(state)) {
+	if a.vehicle != state && (!nonDrivingVehicle(a.vehicle) || !nonDrivingVehicle(state)) {
 		a.vehicleSince = now
 		a.cancelRoundLocked("vehicle changed")
 		for i := range a.slots {
@@ -436,7 +436,7 @@ func (a *packAdmission) requestOn(index int, now time.Time, maxDelta uint64) (al
 		// An unknown vehicle state still lets a sole supply run, so the AUX
 		// battery keeps charging; it never admits a second pack.
 		soleSupply := !peer.held && !peer.offPending
-		if a.vehicle != VehicleStateReadyToDrive && !(a.vehicle == VehicleStateUnknown && soleSupply) {
+		if a.vehicle != VehicleStateReadyToDrive && (a.vehicle != VehicleStateUnknown || !soleSupply) {
 			return false, "waiting for non-drive vehicle state"
 		}
 		if (peer.held || peer.offPending) && !a.stationaryLocked(now) {
