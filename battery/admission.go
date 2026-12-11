@@ -55,11 +55,16 @@ type admissionSlot struct {
 	// tagPowered records an ACTIVE frame or an admitted ON since the current
 	// tag arrived.
 	tagPowered bool
-	history    []admissionSample
+	// departedLive records a tag departure while ON was possible. A pack can
+	// only leave its slot with the seatbox open, so an open seatbox during the
+	// absence releases the reservation.
+	departedLive bool
+	history      []admissionSample
 
 	// A command reservation counts as a possible live supply even if its
 	// write fails. Only positive OFF evidence may release it; a read error
-	// or an NFC departure is not evidence that power stopped flowing.
+	// or an NFC departure is not evidence that power stopped flowing, unless
+	// the seatbox was open while the tag was gone (departedLive).
 	held              bool
 	active            bool
 	onAt              time.Time
@@ -152,6 +157,22 @@ func (a *packAdmission) setSeatbox(closed bool) {
 	}
 	a.seatboxClosed = closed
 	a.invalidateSeatboxLocked()
+	if !closed {
+		for i := range a.slots {
+			if a.slots[i].departedLive {
+				a.releaseRemovedLocked(i)
+			}
+		}
+	}
+}
+
+func (a *packAdmission) releaseRemovedLocked(index int) {
+	s := &a.slots[index]
+	s.held, s.active, s.offPending, s.identityUncertain, s.departedLive = false, false, false, false, false
+	s.absent = true
+	if e := a.isolation; e != nil && (e.victim == index || e.survivor == index) {
+		a.isolation = nil
+	}
 }
 
 func (a *packAdmission) invalidateSeatboxLocked() {
@@ -192,6 +213,7 @@ func (a *packAdmission) tag(index int, uid []byte) {
 		}
 	}
 	s.absent = false
+	s.departedLive = false
 }
 
 func (a *packAdmission) invalidate(index int) {
@@ -266,6 +288,12 @@ func (a *packAdmission) observeAbsent(index int, now time.Time) {
 	a.cancelRoundLocked("pack absent")
 	s.absent = !s.held
 	s.observed = now
+	if s.held || s.offPending {
+		s.departedLive = true
+		if a.seatboxKnown && !a.seatboxClosed {
+			a.releaseRemovedLocked(index)
+		}
+	}
 }
 
 // A newly selected tag needs one observed payload change: its memory may hold

@@ -418,3 +418,25 @@ func TestAdmissionRejectsHighLoadReading(t *testing.T) {
 	observeWritten(a, 1, admissionFrame(52500, BMSStateIdle), admissionTestTime)
 	requireAdmission(t, a, 1, admissionTestTime, false)
 }
+
+func TestAdmissionReleasesLivePeerRemovedThroughOpenSeatbox(t *testing.T) {
+	for _, openFirst := range []bool{false, true} {
+		a := newAdmissionTestPolicy()
+		a.setSeatbox(true)
+		observeWritten(a, 1, admissionFrame(52000, BMSStateActive), admissionTestTime)
+		now := admissionTestTime.Add(time.Second)
+		if openFirst {
+			a.setSeatbox(false)
+		}
+		a.observeAbsent(1, now)
+		observeWritten(a, 0, admissionFrame(51000, BMSStateIdle), now)
+		if !openFirst {
+			requireAdmission(t, a, 0, now, false)
+			a.setSeatbox(false)
+			now = now.Add(time.Second)
+			a.observeAbsent(1, now)
+			observeWritten(a, 0, admissionFrame(51000, BMSStateIdle), now)
+		}
+		requireAdmission(t, a, 0, now, true)
+	}
+}

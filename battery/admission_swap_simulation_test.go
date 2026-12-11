@@ -180,10 +180,10 @@ func TestSimulationSwapScenarioMatrix(t *testing.T) {
 							s.command(index, false)
 							s.a.setSeatbox(true)
 							if !keep && !deliveredOff {
-								for i := range s.pack {
-									if !s.a.slots[i].offPending {
-										s.fail("lost unconfirmed OFF")
-									}
+								// The swapped pack left through the open seatbox,
+								// which releases its unconfirmed OFF.
+								if s.a.slots[index].offPending || !s.a.slots[1-index].offPending {
+									s.fail("unconfirmed OFF not tracked per pack")
 								}
 								s.advance(time.Second)
 								for i := range s.pack {
