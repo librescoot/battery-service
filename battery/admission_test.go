@@ -419,24 +419,52 @@ func TestAdmissionRejectsHighLoadReading(t *testing.T) {
 	requireAdmission(t, a, 1, admissionTestTime, false)
 }
 
-func TestAdmissionReleasesLivePeerRemovedThroughOpenSeatbox(t *testing.T) {
-	for _, openFirst := range []bool{false, true} {
+func TestAdmissionReleasesRunningPeerOnlyAfterSeatboxCloses(t *testing.T) {
+	at := func(seconds int) time.Time { return admissionTestTime.Add(time.Duration(seconds) * time.Second) }
+	running := func() *packAdmission {
 		a := newAdmissionTestPolicy()
-		a.setSeatbox(true)
-		observeWritten(a, 1, admissionFrame(52000, BMSStateActive), admissionTestTime)
-		now := admissionTestTime.Add(time.Second)
-		if openFirst {
-			a.setSeatbox(false)
-		}
-		a.observeAbsent(1, now)
-		observeWritten(a, 0, admissionFrame(51000, BMSStateIdle), now)
-		if !openFirst {
-			requireAdmission(t, a, 0, now, false)
-			a.setSeatbox(false)
-			now = now.Add(time.Second)
-			a.observeAbsent(1, now)
-			observeWritten(a, 0, admissionFrame(51000, BMSStateIdle), now)
-		}
-		requireAdmission(t, a, 0, now, true)
+		a.setSeatboxAt(true, at(-10))
+		observeWritten(a, 1, admissionFrame(46000, BMSStateActive), at(0))
+		return a
 	}
+	idlePeer := func(a *packAdmission, now time.Time) {
+		observeWritten(a, 0, admissionFrame(51000, BMSStateIdle), now)
+	}
+
+	t.Run("dropout while open", func(t *testing.T) {
+		a := running()
+		a.setSeatboxAt(false, at(1))
+		a.observeAbsent(1, at(2))
+		idlePeer(a, at(2))
+		requireAdmission(t, a, 0, at(2), false)
+	})
+	t.Run("removed then closed", func(t *testing.T) {
+		a := running()
+		a.setSeatboxAt(false, at(1))
+		a.observeAbsent(1, at(2))
+		a.setSeatboxAt(true, at(3))
+		idlePeer(a, at(3))
+		requireAdmission(t, a, 0, at(3), false)
+		a.observeAbsent(1, at(4))
+		idlePeer(a, at(4))
+		requireAdmission(t, a, 0, at(4), true)
+	})
+	t.Run("read while open, absent after close", func(t *testing.T) {
+		a := running()
+		a.setSeatboxAt(false, at(-1))
+		a.setSeatboxAt(true, at(2))
+		a.observeAbsent(1, at(3))
+		idlePeer(a, at(3))
+		requireAdmission(t, a, 0, at(3), true)
+	})
+	t.Run("no opening since last read", func(t *testing.T) {
+		a := newAdmissionTestPolicy()
+		a.setSeatboxAt(true, at(-10))
+		a.setSeatboxAt(false, at(-5))
+		a.setSeatboxAt(true, at(-4))
+		observeWritten(a, 1, admissionFrame(46000, BMSStateActive), at(0))
+		a.observeAbsent(1, at(2))
+		idlePeer(a, at(2))
+		requireAdmission(t, a, 0, at(2), false)
+	})
 }

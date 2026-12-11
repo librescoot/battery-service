@@ -55,16 +55,14 @@ type admissionSlot struct {
 	// tagPowered records an ACTIVE frame or an admitted ON since the current
 	// tag arrived.
 	tagPowered bool
-	// departedLive records a tag departure while ON was possible. A pack can
-	// only leave its slot with the seatbox open, so an open seatbox during the
-	// absence releases the reservation.
-	departedLive bool
-	history      []admissionSample
+	// lastRead is the latest valid status read of this tag.
+	lastRead time.Time
+	history  []admissionSample
 
 	// A command reservation counts as a possible live supply even if its
 	// write fails. Only positive OFF evidence may release it; a read error
-	// or an NFC departure is not evidence that power stopped flowing, unless
-	// the seatbox was open while the tag was gone (departedLive).
+	// or an NFC departure is not evidence that power stopped flowing, except
+	// as in releaseRemovedLocked.
 	held              bool
 	active            bool
 	onAt              time.Time
@@ -96,9 +94,10 @@ type packAdmission struct {
 	sampling     samplingRounds
 	motion       stoppedAdmission
 	// maxDelta supplies the configured voltage limit; nil means the default.
-	maxDelta      func() uint64
-	seatboxKnown  bool
-	seatboxClosed bool
+	maxDelta        func() uint64
+	seatboxKnown    bool
+	seatboxClosed   bool
+	seatboxClosedAt time.Time
 }
 
 func newPackAdmission(config *BatteryConfiguration) *packAdmission {
@@ -146,6 +145,10 @@ func (a *packAdmission) setVehicleAt(state VehicleState, now time.Time) {
 }
 
 func (a *packAdmission) setSeatbox(closed bool) {
+	a.setSeatboxAt(closed, time.Now())
+}
+
+func (a *packAdmission) setSeatboxAt(closed bool, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.seatboxKnown {
@@ -156,19 +159,26 @@ func (a *packAdmission) setSeatbox(closed bool) {
 		return
 	}
 	a.seatboxClosed = closed
-	a.invalidateSeatboxLocked()
-	if !closed {
-		for i := range a.slots {
-			if a.slots[i].departedLive {
-				a.releaseRemovedLocked(i)
-			}
-		}
+	if closed {
+		a.seatboxClosedAt = now
 	}
+	a.invalidateSeatboxLocked()
 }
 
-func (a *packAdmission) releaseRemovedLocked(index int) {
+// releaseRemovedLocked releases a possibly running pack whose tag is absent.
+// A pack only leaves its slot through the open seatbox. Once the seatbox has
+// closed again after the pack's last valid read, a seated pack is back in RF
+// range, so a search that still finds nothing after the close means it is
+// gone. While the seatbox is open, keep-active readers may switch packs on,
+// and an RF dropout of a connected pack must never release it.
+func (a *packAdmission) releaseRemovedLocked(index int, now time.Time) {
 	s := &a.slots[index]
-	s.held, s.active, s.offPending, s.identityUncertain, s.departedLive = false, false, false, false, false
+	reserved := s.held || s.offPending
+	closedSinceRead := a.seatboxKnown && a.seatboxClosed && !a.seatboxClosedAt.IsZero() && a.seatboxClosedAt.After(s.lastRead)
+	if !reserved || !closedSinceRead || !now.After(a.seatboxClosedAt) {
+		return
+	}
+	s.held, s.active, s.offPending, s.identityUncertain = false, false, false, false
 	s.absent = true
 	if e := a.isolation; e != nil && (e.victim == index || e.survivor == index) {
 		a.isolation = nil
@@ -213,7 +223,6 @@ func (a *packAdmission) tag(index int, uid []byte) {
 		}
 	}
 	s.absent = false
-	s.departedLive = false
 }
 
 func (a *packAdmission) invalidate(index int) {
@@ -288,12 +297,7 @@ func (a *packAdmission) observeAbsent(index int, now time.Time) {
 	a.cancelRoundLocked("pack absent")
 	s.absent = !s.held
 	s.observed = now
-	if s.held || s.offPending {
-		s.departedLive = true
-		if a.seatboxKnown && !a.seatboxClosed {
-			a.releaseRemovedLocked(index)
-		}
-	}
+	a.releaseRemovedLocked(index, now)
 }
 
 // A newly selected tag needs one observed payload change: its memory may hold
@@ -332,6 +336,7 @@ func (a *packAdmission) observeLocked(index int, data BMSData, now time.Time) {
 		s.history = nil
 		return
 	}
+	s.lastRead = now
 
 	if data.State == BMSStateActive {
 		s.held, s.active, s.identityUncertain = true, true, false

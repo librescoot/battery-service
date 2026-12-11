@@ -93,11 +93,13 @@ Ten seconds is the host's search/recovery budget, not a hardware guarantee of
 physical removal. PN7150 notification waits are shorter than an RF polling cycle;
 absence of one notification is not an empty-slot result. RF absence also does
 not establish electrical OFF: admission retains possible running supplies and
-unresolved power commands. The exception is a pack whose tag is gone while the
-seatbox is open, either at departure or later during the absence: packs can only
-leave their slot that way, so admission releases its running supply and any
-unconfirmed OFF, and the other pack is no longer held back by it. No OFF command
-is sent by discovery cleanup.
+unresolved power commands. The exception is a removed pack: packs can only leave
+their slot through the open seatbox. If the seatbox has closed again since the
+pack's last valid read and a search after the close still finds no tag, a seated
+pack would be back in RF range, so admission releases its running supply and any
+unconfirmed OFF, and the other pack is no longer held back by it. A dropout while
+the seatbox is open never releases a pack, since keep-active readers may switch
+packs on then. No OFF command is sent by discovery cleanup.
 Pack fault handling and power-management rules are unchanged; recovery does not
 hold a permanent suspend inhibitor. Restart and departure events during a search
 neither start a second poller nor push the watchdog back, a restart during the
