@@ -95,7 +95,8 @@ absence of one notification is not an empty-slot result. RF absence also does
 not establish electrical OFF: admission retains possible running supplies and
 unresolved power commands. The exception is a removed pack: packs can only leave
 their slot through the open seatbox. If the seatbox has closed again since the
-pack's last valid read and a search after the close still finds no tag, a seated
+pack's last valid read and a full search started after the close still finds no
+tag (including the final poll, with no ambiguous results or errors), a seated
 pack would be back in RF range, so admission releases its running supply and any
 unconfirmed OFF, and the other pack is no longer held back by it. A dropout while
 the seatbox is open never releases a pack, since keep-active readers may switch
@@ -222,6 +223,10 @@ The shared rules are:
   in that tag session still counts. Once its tag carries data again, the normal
   dual-pack rules apply. No admission round runs while an empty peer counts as
   possible power, or once the other pack runs next to it.
+- A confirmed idle or asleep pack at 0% with low SOC or undervoltage may rest
+  beyond the normal freshness window without blocking the other pack. A failed
+  read, tag change, seatbox change or unresolved power command prevents this
+  exception. An unchanged snapshot on a newly selected tag does not prove OFF.
 - Adding another supply requires standstill: a known non-drive state such as
   `parked` or `stand-by` that has held for 5 seconds, or `ready-to-drive` with the
   ECU reporting zero rpm, zero speed and throttle off continuously for 5 seconds.

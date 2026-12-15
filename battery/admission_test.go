@@ -52,6 +52,49 @@ func stablePair(a *packAdmission, active int, v0, v1 uint, current int, now time
 	}
 }
 
+func (a *packAdmission) observeAbsent(index int, now time.Time) {
+	a.observeAbsence(index, now, now)
+}
+
+func TestDepletedPeerAdmission(t *testing.T) {
+	for _, empty := range []int{0, 1} {
+		for _, scenario := range []string{"idle", "asleep", "unconfirmed", "failed read", "pending off", "active", "seatbox changed", "recovered"} {
+			t.Run(string(rune('0'+empty))+"/"+scenario, func(t *testing.T) {
+				a := newAdmissionTestPolicy()
+				now := admissionTestTime
+				pack := admissionFrame(42138, BMSStateIdle)
+				pack.Charge, pack.FaultCode = 0, uvBit
+				switch scenario {
+				case "asleep":
+					pack.State, pack.FaultCode = BMSStateAsleep, 0
+					a.setUndervoltage(empty, true)
+				case "active", "pending off":
+					pack.State = BMSStateActive
+				}
+				if scenario == "unconfirmed" {
+					a.observe(empty, pack, now)
+				} else {
+					observeWritten(a, empty, pack, now)
+				}
+				switch scenario {
+				case "failed read":
+					a.invalidate(empty)
+				case "seatbox changed":
+					a.setSeatbox(false)
+					a.setSeatbox(true)
+				case "pending off":
+					a.offAttempt(empty, now)
+				case "recovered":
+					a.observe(empty, admissionFrame(48000, BMSStateIdle), now)
+				}
+				later := now.Add(time.Minute)
+				observeWritten(a, 1-empty, admissionFrame(57777, BMSStateIdle), later)
+				requireAdmission(t, a, 1-empty, later, scenario == "idle" || scenario == "asleep")
+			})
+		}
+	}
+}
+
 func TestAdmissionSelectsInitialSupply(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string

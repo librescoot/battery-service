@@ -171,11 +171,11 @@ func (a *packAdmission) setSeatboxAt(closed bool, now time.Time) {
 // range, so a search that still finds nothing after the close means it is
 // gone. While the seatbox is open, keep-active readers may switch packs on,
 // and an RF dropout of a connected pack must never release it.
-func (a *packAdmission) releaseRemovedLocked(index int, now time.Time) {
+func (a *packAdmission) releaseRemovedLocked(index int, searchStarted time.Time) {
 	s := &a.slots[index]
 	reserved := s.held || s.offPending
 	closedSinceRead := a.seatboxKnown && a.seatboxClosed && !a.seatboxClosedAt.IsZero() && a.seatboxClosedAt.After(s.lastRead)
-	if !reserved || !closedSinceRead || !now.After(a.seatboxClosedAt) {
+	if !reserved || !closedSinceRead || !searchStarted.After(a.seatboxClosedAt) {
 		return
 	}
 	s.held, s.active, s.offPending, s.identityUncertain = false, false, false, false
@@ -281,7 +281,12 @@ func (a *packAdmission) restingLocked(index int, now time.Time) bool {
 	return (peer.held || peer.active) && a.slots[index].resting(now)
 }
 
-func (a *packAdmission) observeAbsent(index int, now time.Time) {
+// A quiet poll can refresh an unused slot but cannot release a supply.
+func (a *packAdmission) observeQuiet(index int, now time.Time) {
+	a.observeAbsence(index, now, time.Time{})
+}
+
+func (a *packAdmission) observeAbsence(index int, now, searchStarted time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := &a.slots[index]
@@ -297,7 +302,7 @@ func (a *packAdmission) observeAbsent(index int, now time.Time) {
 	a.cancelRoundLocked("pack absent")
 	s.absent = !s.held
 	s.observed = now
-	a.releaseRemovedLocked(index, now)
+	a.releaseRemovedLocked(index, searchStarted)
 }
 
 // A newly selected tag needs one observed payload change: its memory may hold
@@ -384,6 +389,15 @@ func (s *admissionSlot) emptyUnpowered() bool {
 	return s.zeroData && !s.tagPowered && !s.held && !s.offPending
 }
 
+// A confirmed depleted pack rests longer than admissionMaxAge. Its last
+// inactive reading is enough to start the other slot, never to join it.
+func (s *admissionSlot) depletedOff() bool {
+	const undervoltageBits = 1<<(BMSFaultCellVoltLowProt-1) | 1<<(BMSFaultPackVoltLowProt-1)
+	return s.valid && !s.zeroData && !s.held && !s.active && !s.offPending && !s.identityUncertain &&
+		(s.frame.State == BMSStateIdle || s.frame.State == BMSStateAsleep) &&
+		s.frame.Charge == 0 && (s.frame.LowSOC || s.undervoltage || s.frame.FaultCode&undervoltageBits != 0)
+}
+
 func (s *admissionSlot) fresh(now time.Time) bool {
 	return s.valid && now.Sub(s.observed) <= admissionMaxAge
 }
@@ -393,7 +407,7 @@ func (s *admissionSlot) usable() bool {
 }
 
 func (s *admissionSlot) emptyOrFaulted() bool {
-	return s.frame.FaultCode != 0 || (s.frame.LowSOC && s.frame.Charge == 0)
+	return s.frame.FaultCode != 0 || ((s.frame.LowSOC || s.undervoltage) && s.frame.Charge == 0)
 }
 
 // resting reports a known-bad pack that cannot be supplying power: an empty tag
@@ -489,7 +503,7 @@ func (a *packAdmission) requestOn(index int, now time.Time, maxDelta uint64) (al
 	}
 	if peer.monitored && (peer.powerTracked || peer.held || peer.offPending) && !peer.emptyUnpowered() {
 		absent := peer.absent && now.Sub(peer.observed) <= admissionMaxAge
-		if !absent && !peer.fresh(now) {
+		if !absent && !peer.fresh(now) && !peer.depletedOff() {
 			return false, "waiting for fresh peer data"
 		}
 		if peer.held {

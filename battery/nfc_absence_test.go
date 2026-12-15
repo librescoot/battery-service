@@ -183,6 +183,31 @@ func TestDiscoveryRequiresPollingEvidenceAndRetriesPublication(t *testing.T) {
 	}
 }
 
+func TestRunningPeerRequiresCompletePostCloseSearch(t *testing.T) {
+	r, _ := absenceReader(t, 1)
+	a := newAdmissionTestPolicy()
+	r.service.admission = a
+	now := time.Now()
+	a.setSeatboxAt(false, now.Add(-time.Minute))
+	observeWritten(a, 1, admissionFrame(46000, BMSStateActive), now.Add(-30*time.Second))
+	a.setSeatboxAt(true, now.Add(-20*time.Second))
+	observeWritten(a, 0, admissionFrame(51000, BMSStateIdle), now)
+	r.discovery.started = now.Add(-25 * time.Second)
+	r.processTagArrivalPoll(quietDiscovery, nil)
+	requireAdmission(t, a, 0, now, false)
+	r.finishDiscovery(quietDiscovery, nil)
+	requireAdmission(t, a, 0, now, false)
+	r.discovery = discoveryEvidence{started: now.Add(-15 * time.Second), uncertain: true}
+	r.processTagArrivalPoll(quietDiscovery, nil)
+	r.finishDiscovery(quietDiscovery, nil)
+	requireAdmission(t, a, 0, now, false)
+	r.discovery = discoveryEvidence{started: now.Add(-10 * time.Second)}
+	r.processTagArrivalPoll(quietDiscovery, nil)
+	requireAdmission(t, a, 0, now, false)
+	r.finishDiscovery(quietDiscovery, nil)
+	requireAdmission(t, a, 0, time.Now(), true)
+}
+
 func TestDiscoveryAbsencePreservesPossiblePowerSupply(t *testing.T) {
 	for _, state := range []VehicleState{VehicleStateStandby, VehicleStateParked, VehicleStateReadyToDrive, VehicleStateOther} {
 		t.Run(string(state), func(t *testing.T) {
@@ -239,7 +264,7 @@ func TestNormalDiscoveryDoesNotTreatQuietAsRemoval(t *testing.T) {
 	if r.discoverBatteryTag() {
 		t.Fatal("quiet discovery found a tag")
 	}
-	if r.discovery != (discoveryEvidence{}) {
+	if r.discovery.quiet || r.discovery.uncertain || r.discovery.started.IsZero() {
 		t.Fatal("new discovery retained old evidence")
 	}
 	if !r.data.Present || h.fields["present"] != "true" {

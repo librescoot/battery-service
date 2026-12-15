@@ -22,7 +22,7 @@ func (r *BatteryReader) deinitializeNFC() {
 func (r *BatteryReader) startDiscovery() bool {
 	// Starting discovery invalidates any previous tag selection
 	r.tagsDiscovered = false
-	r.discovery = discoveryEvidence{}
+	r.discovery = discoveryEvidence{started: time.Now()}
 
 	pollPeriod := uint(DiscoveryPollFast)
 	if r.seatboxLockClosed.Load() {
@@ -145,7 +145,7 @@ func (r *BatteryReader) processTagArrivalPoll(result hal.DiscoveryResult, err er
 	case hal.DiscoveryQuiet:
 		r.discovery.quiet = true
 		if a := r.packAdmission(); a != nil {
-			a.observeAbsent(r.index, time.Now())
+			a.observeQuiet(r.index, time.Now())
 		}
 	case hal.DiscoveryTags:
 		r.discovery.uncertain = true
